@@ -528,11 +528,35 @@ html, body {
   animation: spin 900ms linear infinite;
 }
 
-/* Watchdog: the run is still busy, but the ring must not spin forever. */
+/* Closed orb: 1px conic arc. A real event steps --arc-turn forward.
+   Quiet only changes opacity. At 90s the arc is short, grey, and parked. */
+.bot-btn.is-thinking .spinner,
 .bot-btn.is-waiting .spinner {
   display: block;
   animation: none;
-  opacity: 0.85;
+  border: 0;
+  /* Busy arc sits on the solid-disc edge, darkened so a light bot still reads. */
+  --arc-color: color-mix(in srgb, rgb(var(--bot-rgb)) 75%, #14142b);
+  background: conic-gradient(from var(--arc-origin, 0deg), var(--arc-color, var(--bot-60)) var(--arc-sweep, 90deg), transparent 0);
+  -webkit-mask: radial-gradient(circle, transparent 14px, #000 14px, #000 15px, transparent 15px);
+  mask: radial-gradient(circle, transparent 14px, #000 14px, #000 15px, transparent 15px);
+  opacity: var(--arc-opacity, 1);
+  transform: rotate(var(--arc-turn, 0deg));
+  transition: transform 240ms cubic-bezier(.2,.8,.2,1);
+}
+.bot-btn.is-arc-30 { --arc-opacity: .7; }
+.bot-btn.is-arc-60 { --arc-opacity: .5; }
+/* 90s: 2px ink arc on the inner edge of the solid core (r13–15 of the 44px disc). */
+.bot-btn.is-arc-wait {
+  --arc-opacity: .7;
+  --arc-sweep: 60deg;
+  --arc-origin: -30deg;
+  --arc-color: #14142b;
+}
+.bot-btn.is-arc-wait .spinner {
+  transition: none;
+  -webkit-mask: radial-gradient(circle, transparent 13px, #000 13px, #000 15px, transparent 15px);
+  mask: radial-gradient(circle, transparent 13px, #000 13px, #000 15px, transparent 15px);
 }
 
 .bot-btn.is-thinking::before { opacity: 1; }
@@ -3951,6 +3975,15 @@ html[data-pass="1"] .plan-hit-host * {
     animation: none;
     opacity: 0.6;
   }
+  .bot-btn.is-thinking .spinner,
+  .bot-btn.is-waiting .spinner,
+  .suborb-disc.is-running::after,
+  .suborb-disc.is-thinking::after,
+  .suborb-disc.is-waiting::after {
+    transition: none !important;
+    animation: none;
+    opacity: var(--arc-opacity, 1);
+  }
   .center-panel.is-thinking .spinner,
   .is-thinking .bot-status .spinner {
     background: none;
@@ -4047,15 +4080,43 @@ html[data-pass="1"] .plan-hit-host * {
 .suborb-disc.is-running {
   border-color: rgb(var(--bot-rgb));
 }
-.suborb-disc.is-running::after {
+.suborb-disc.is-running,
+.suborb-disc.is-thinking,
+.suborb-disc.is-waiting {
+  --arc-color: rgb(var(--bot-rgb));
+}
+.suborb-disc.is-running::after,
+.suborb-disc.is-thinking::after,
+.suborb-disc.is-waiting::after {
   content: "";
   position: absolute;
-  inset: -2px;
+  /* 1px stroke. Inner edge is 1.5px outside the disc (the dashed ring's outer edge). */
+  inset: -2.5px;
+  z-index: 4;
   border-radius: inherit;
-  border: 1px solid transparent;
-  border-top-color: rgb(var(--bot-rgb));
-  animation: spin 1.2s linear infinite;
+  border: 0;
   pointer-events: none;
+  background: conic-gradient(from var(--arc-origin, 0deg), var(--arc-color, rgb(var(--bot-rgb))) var(--arc-sweep, 90deg), transparent 0);
+  -webkit-mask: radial-gradient(circle closest-side, transparent calc(100% - 1.5px), #000 calc(100% - 1px));
+  mask: radial-gradient(circle closest-side, transparent calc(100% - 1.5px), #000 calc(100% - 1px));
+  opacity: var(--arc-opacity, 1);
+  transform: rotate(var(--arc-turn, 0deg));
+  transition: transform 240ms cubic-bezier(.2,.8,.2,1);
+  animation: none;
+}
+.suborb-disc.is-arc-30 { --arc-opacity: .7; }
+.suborb-disc.is-arc-60 { --arc-opacity: .5; }
+/* 90s: 2px ink arc on the bowl, inside the dashed ring (r6–8 of the 19.8px disc). */
+.suborb-disc.is-arc-wait {
+  --arc-opacity: .7;
+  --arc-sweep: 90deg;
+  --arc-origin: -45deg;
+  --arc-color: #14142b;
+}
+.suborb-disc.is-arc-wait::after {
+  transition: none;
+  -webkit-mask: radial-gradient(circle, transparent 6px, #000 6px, #000 8px, transparent 8px);
+  mask: radial-gradient(circle, transparent 6px, #000 6px, #000 8px, transparent 8px);
 }
 .suborb-disc.has-plan .unread-dot {
   display: block;
@@ -4170,7 +4231,9 @@ html.platform-linux .session-menu { padding-right: 22px; }
   color: #14142b;
 }
 @media (prefers-reduced-motion: reduce) {
-  .suborb-disc.is-running::after { animation: none; }
+  .suborb-disc.is-running::after,
+  .suborb-disc.is-thinking::after,
+  .suborb-disc.is-waiting::after { transition: none !important; animation: none; }
 }
 
 /* R-LK-01 / R-LK-02: compact icon buttons with tooltips (R-NS-01 rule), 24px square. */

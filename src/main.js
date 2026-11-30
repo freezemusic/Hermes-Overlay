@@ -8,7 +8,7 @@ import { wheelScrollsChat } from "./wheel.js";
 import { installKeyGuard } from "./keyguard.js";
 import { installLinkGuard } from "./linkguard.js";
 import { attachPayload, attachRefusal, attachSendBlock, base64FromDataUrl, buildContextText, chipText, clipboardImageFiles, dragHasFiles, droppedFiles, makeAttachment, pastedImageName } from "./attach.js";
-import { formatToastClock, orbMotion, reduceActivity, statusAfterWatchdog, TOAST_MS } from "./activity.js";
+import { activityTicks, arcClassNames, arcFadeDelay, arcPaint, beginQuietArc, formatToastClock, noteArcEvent, orbMotion, reduceActivity, statusAfterWatchdog, TOAST_MS } from "./activity.js";
 import { logQuietRefreshFailure, openHistory, schedulePlanFileCatchUp } from "./history-open.js";
 import { planRefFor, historyPlanRecord, livePlanRecord, latestPlanPath, planView, composeBubble, composeModeLabel, composeModeWire, composeSkipsBusyQueue, effectiveComposeMode, dismissPlan, focusPlan, nextComposeMode, normalizeComposeMode, notePlans, offeredComposeModes, panelComposeModes, planBodyLead, savedSuborbMode, suborbModeWire, planChipText, planDemoMarkdown, planFileCaughtUp, planForPanel, plansIn, rememberPlan } from "./plan.js";
 import {
@@ -232,6 +232,7 @@ import {
   createDodgeSettle,
   dodgeCoverKey,
   boxCentre,
+  SUBORB_ARC_OUTSET_PX,
   separateSuborbDrop,
   suborbCentreRejected,
   suborbPlaceCentre,
@@ -4861,6 +4862,7 @@ function renderBots(tag = "renderBots") {
     const motion = orbMotion(thread.activity, thread.statusState);
     if (motion === "spin") classes.push("is-thinking");
     if (motion === "wait") classes.push("is-waiting");
+    if (motion !== "idle") classes.push(...arcClassNames(arcHands.get(bot.id), Date.now()));
     if (thread.unread) classes.push("has-unread");
     const panelOpen = state.openIds.includes(bot.id) || shell.dataset.state === "panel";
     const approvalWait = thread.messages.some(approvalPending)
@@ -6274,6 +6276,7 @@ function setBotStatus(id, text, statusState) {
   thread.statusState = statusState;
   if (statusState === "busy") state.busy.add(id);
   else state.busy.delete(id);
+  if (orbMotion(thread.activity, thread.statusState) === "idle" && !suborbArcOn.get(id)) releaseArc(id);
   if (isSuborbId(id)) paintSuborbDisc(id);
   const shell = shellFor(id);
   if (shell && (visualQuiet(shell) || presentationBusy())) {
@@ -12479,7 +12482,7 @@ function endOrbDrag(event) {
   // dropped, even next to its home; only 「所有光球返原位」 goes back.
   let point = drag.point || drag.origin;
   if (isSuborbId(drag.id)) {
-    const radius = suborbSizePx(ORB) / 2;
+    const radius = suborbSizePx(ORB) / 2 + SUBORB_ARC_OUTSET_PX;
     const others = [];
     document.querySelectorAll(".morph[data-kind='suborb']").forEach((node) => {
       if ((node.dataset.botId || "") === drag.id) return;
@@ -13515,6 +13518,9 @@ function setupProximity() {
 }
 
 const watchdogs = new Map();
+const arcHands = new Map();
+const arcFadeTimers = new Map();
+const suborbArcOn = new Map();
 
 function botForPanel(id) {
   const found = state.bots.find((bot) => bot.id === id);
@@ -14750,6 +14756,7 @@ function paintSuborbDisc(id, row) {
   const pinned = !!live?.pinned || suborbPinned(id);
   btn.dataset.pinned = pinned ? "1" : "0";
   btn.classList.toggle("is-running", live?.channels?.activity === "running");
+  syncSuborbArc(id, live?.channels?.activity === "running", Date.now());
   btn.classList.toggle("has-approval", live?.channels?.badge === "waiting");
   btn.classList.toggle("has-unread", live?.channels?.badge === "unread");
   btn.classList.toggle("has-plan", live?.channels?.badge === "plan");
@@ -15640,10 +15647,85 @@ function noteActivity(id, event) {
   }
   if (step.unread) thread.unread = true;
   paintActivity(id);
+  syncArc(id, Date.now(), { event: activityTicks(event) });
   if (step.state.deadline) armWatchdog(id, step.state.deadline);
   else clearWatchdog(id);
   if (step.toast) showToast(id, step.toast);
   if (step.unread) pingOrb(id);
+}
+
+function arcButton(id) {
+  return document.querySelector(`.bot-btn[data-bot-id="${cssEscape(id)}"]`);
+}
+
+function releaseArc(id) {
+  const timer = arcFadeTimers.get(id);
+  if (timer) window.clearTimeout(timer);
+  arcFadeTimers.delete(id);
+  arcHands.delete(id);
+  const btn = arcButton(id);
+  if (!btn) return;
+  btn.classList.remove("is-arc-30", "is-arc-60", "is-arc-wait");
+  btn.style.removeProperty("--arc-turn");
+}
+
+/** List `running` is not a step. The quiet clock starts when it flips on. */
+function syncSuborbArc(id, running, now) {
+  const was = suborbArcOn.get(id) === true;
+  if (running) {
+    suborbArcOn.set(id, true);
+    if (!was && !arcHands.has(id)) {
+      arcHands.set(id, beginQuietArc(null, now));
+      presentArc(id, now);
+      armArcFade(id, now);
+    }
+    return;
+  }
+  if (!was) return;
+  suborbArcOn.set(id, false);
+  const thread = threadFor(id);
+  if (orbMotion(thread.activity, thread.statusState) === "idle") releaseArc(id);
+}
+
+function syncArc(id, now, { event = false } = {}) {
+  const thread = threadFor(id);
+  const motion = orbMotion(thread.activity, thread.statusState);
+  if (motion === "idle" && !suborbArcOn.get(id)) {
+    releaseArc(id);
+    return;
+  }
+  if (event) arcHands.set(id, noteArcEvent(arcHands.get(id), now));
+  else if (!arcHands.has(id)) arcHands.set(id, beginQuietArc(null, now));
+  presentArc(id, now);
+  armArcFade(id, now);
+}
+
+function presentArc(id, now) {
+  const hand = arcHands.get(id);
+  const btn = arcButton(id);
+  if (!hand || !btn) return;
+  const paint = arcPaint(hand, now, { suborb: btn.classList.contains("suborb-disc") });
+  btn.classList.remove("is-arc-30", "is-arc-60", "is-arc-wait");
+  for (const name of arcClassNames(hand, now)) btn.classList.add(name);
+  btn.style.setProperty("--arc-turn", `${paint.turn}deg`);
+}
+
+function armArcFade(id, now) {
+  const pending = arcFadeTimers.get(id);
+  if (pending) window.clearTimeout(pending);
+  const hand = arcHands.get(id);
+  const delay = hand ? arcFadeDelay(now - hand.since) : null;
+  if (delay == null) {
+    arcFadeTimers.delete(id);
+    return;
+  }
+  const timer = window.setTimeout(() => {
+    arcFadeTimers.delete(id);
+    const at = Date.now();
+    presentArc(id, at);
+    armArcFade(id, at);
+  }, delay);
+  arcFadeTimers.set(id, timer);
 }
 
 function armWatchdog(id, deadline) {
