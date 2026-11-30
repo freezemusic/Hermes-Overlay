@@ -1450,7 +1450,10 @@ html, body {
   pointer-events: none;
 }
 
+/* R-PL-11: plan preview inline code is the same chip as the chat.
+   `display` stays inline (R-MD-12, later rule) so a long path can wrap. */
 .bubble.bot code,
+.plan-body :not(pre) > code,
 .cmd-chip,
 .kanban-priority {
   display: inline-flex;
