@@ -658,6 +658,9 @@ test("hud glass stays readable and follows the v20 rulings", () => {
   assert.match(interactionRs, /SWP_NOMOVE \| SWP_NOSIZE \| SWP_NOZORDER \| SWP_NOACTIVATE \| SWP_FRAMECHANGED/);
   assert.doesNotMatch(interactionRs, /fn hit_window_proc/);
   assert.doesNotMatch(interactionRs, /GWLP_WNDPROC/);
+  assert.doesNotMatch(interactionRs, /WM_NCHITTEST/);
+  assert.match(interactionRs, /WM_WINDOWPOSCHANGING/);
+  assert.match(interactionRs, /style_without_user_resize/);
   assert.doesNotMatch(interactionRs, /fn set_window_transparent/);
   assert.doesNotMatch(libRs, /reassert_window_exstyle/);
   assert.match(interactionRs, /set_ignore_cursor_events/);

@@ -1965,6 +1965,132 @@ pub fn is_minimize_sentinel_pos(x: i32, y: i32) -> bool {
     x <= -31000 || y <= -31000
 }
 
+/// `WS_THICKFRAME` / `WS_SIZEBOX`. Tao adds it when the window is resizable.
+pub const WS_THICKFRAME: u32 = 0x0004_0000;
+/// `WS_MAXIMIZE`. A zoomed window does not expose a user sizing border.
+pub const WS_MAXIMIZE_STYLE: u32 = 0x0100_0000;
+pub const SWP_NOSIZE: u32 = 0x0001;
+pub const SWP_NOMOVE: u32 = 0x0002;
+/// Sizes within this many physical pixels of the monitor still count as covering.
+/// A real edge drag (the 1920→1873 case) is far outside it.
+pub const COVER_SLACK_PX: u32 = 8;
+pub const RECOVER_ATTEMPT_CAP: u8 = 4;
+
+/// Unmaximized thick-frame: the user can drag the HWND (tao 0.37.2 hit-test).
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn style_allows_user_resize(style: u32) -> bool {
+    style & WS_THICKFRAME != 0 && style & WS_MAXIMIZE_STYLE == 0
+}
+
+/// Drop the sizing border. Leave every other bit, including `WS_MAXIMIZE`.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn style_without_user_resize(style: u32) -> u32 {
+    style & !WS_THICKFRAME
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(not(windows), allow(dead_code))]
+pub struct FrameChange {
+    pub x: i32,
+    pub y: i32,
+    pub cx: i32,
+    pub cy: i32,
+    pub flags: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(not(windows), allow(dead_code))]
+pub struct MonitorRect {
+    pub left: i32,
+    pub top: i32,
+    pub width: i32,
+    pub height: i32,
+}
+
+/// `Some` when this `WM_WINDOWPOSCHANGING` would leave the overlay off its
+/// monitor. Minimize parking and size-and-move-less updates are left alone.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn clamp_overlay_frame(
+    pos: FrameChange,
+    monitor: MonitorRect,
+    iconic: bool,
+) -> Option<FrameChange> {
+    if iconic || monitor.width <= 0 || monitor.height <= 0 {
+        return None;
+    }
+    if pos.flags & SWP_NOSIZE != 0 && pos.flags & SWP_NOMOVE != 0 {
+        return None;
+    }
+    if pos.flags & SWP_NOMOVE == 0 && is_minimize_sentinel_pos(pos.x, pos.y) {
+        return None;
+    }
+    let mut next = pos;
+    let mut changed = false;
+    if pos.flags & SWP_NOMOVE == 0 && (pos.x != monitor.left || pos.y != monitor.top) {
+        next.x = monitor.left;
+        next.y = monitor.top;
+        changed = true;
+    }
+    if pos.flags & SWP_NOSIZE == 0 && (pos.cx != monitor.width || pos.cy != monitor.height) {
+        next.cx = monitor.width;
+        next.cy = monitor.height;
+        changed = true;
+    }
+    changed.then_some(next)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SizeRecovery {
+    /// Already covering, or (not Windows) not the 1280×800 startup size.
+    None,
+    /// Call `place_overlay`.
+    Cover,
+}
+
+/// Windows restores any outer size that does not cover the monitor.
+/// Other platforms only restore the centered 1280×800 startup size.
+pub fn size_recovery(
+    width: u32,
+    height: u32,
+    mon_w: u32,
+    mon_h: u32,
+    scale: f64,
+    windows: bool,
+) -> SizeRecovery {
+    if mon_w == 0 || mon_h == 0 {
+        return SizeRecovery::None;
+    }
+    if width.saturating_add(COVER_SLACK_PX) >= mon_w
+        && height.saturating_add(COVER_SLACK_PX) >= mon_h
+    {
+        return SizeRecovery::None;
+    }
+    let scale = if scale.is_finite() { scale.max(1.0) } else { 1.0 };
+    let fallback_w = (1280.0 * scale).round() as u32;
+    let fallback_h = (800.0 * scale).round() as u32;
+    let startup = width.abs_diff(fallback_w) <= 4 && height.abs_diff(fallback_h) <= 4;
+    if windows || startup {
+        SizeRecovery::Cover
+    } else {
+        SizeRecovery::None
+    }
+}
+
+/// `reset_when_covered` refills the budget after a successful cover (Windows).
+/// Returns `(next_attempts, should_place)`.
+pub fn next_recover_attempts(
+    attempts: u8,
+    decision: SizeRecovery,
+    reset_when_covered: bool,
+) -> (u8, bool) {
+    match decision {
+        SizeRecovery::None if reset_when_covered => (0, false),
+        SizeRecovery::None => (attempts, false),
+        SizeRecovery::Cover if attempts >= RECOVER_ATTEMPT_CAP => (attempts, false),
+        SizeRecovery::Cover => (attempts.saturating_add(1), true),
+    }
+}
+
 /// True when `window` shares no area with the virtual desktop.
 pub fn rect_off_virtual_desktop(
     left: i32,
@@ -2414,28 +2540,41 @@ pub fn monitor_css_size(window: &tauri::WebviewWindow) -> Option<(u32, u32)> {
     Some((w as u32, h as u32))
 }
 
+static RECOVER_IN_PROGRESS: AtomicBool = AtomicBool::new(false);
+
+struct RecoverGuard;
+
+impl Drop for RecoverGuard {
+    fn drop(&mut self) {
+        RECOVER_IN_PROGRESS.store(false, Ordering::Release);
+    }
+}
+
 /// A cold start that stayed at the config size is not covering the monitor.
+/// On Windows any outer size that does not cover the monitor is put back
+/// (an edge drag must not stick). Other platforms only repair ~1280×800.
 pub fn recover_startup_size(window: &tauri::WebviewWindow, width: u32, height: u32) {
+    if RECOVER_IN_PROGRESS.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let _guard = RecoverGuard;
     #[cfg(windows)]
     {
         if !may_mutate_overlay_frame(overlay_is_minimized(window)) {
             return;
         }
     }
-    if RECOVER_ATTEMPTS.load(Ordering::Relaxed) >= 4 {
-        return;
-    }
     let Some((mon_w, mon_h)) = monitor_size(window) else {
         return;
     };
-    if width + 8 >= mon_w && height + 8 >= mon_h {
-        return;
+    let scale = window.scale_factor().unwrap_or(1.0);
+    let decision = size_recovery(width, height, mon_w, mon_h, scale, cfg!(windows));
+    let attempts = RECOVER_ATTEMPTS.load(Ordering::Relaxed);
+    let (next, place) = next_recover_attempts(attempts, decision, cfg!(windows));
+    if next != attempts {
+        RECOVER_ATTEMPTS.store(next, Ordering::Relaxed);
     }
-    let scale = window.scale_factor().unwrap_or(1.0).max(1.0);
-    let fallback_w = (1280.0 * scale).round() as u32;
-    let fallback_h = (800.0 * scale).round() as u32;
-    if width.abs_diff(fallback_w) <= 4 && height.abs_diff(fallback_h) <= 4 {
-        RECOVER_ATTEMPTS.fetch_add(1, Ordering::Relaxed);
+    if place {
         place_overlay(window);
     }
 }
@@ -2585,11 +2724,17 @@ fn cover_windows_monitor(window: &tauri::WebviewWindow) -> bool {
         if GetMonitorInfoW(monitor, &mut info) == 0 {
             return false;
         }
+        // Clear WS_MAXIMIZE so the rect below is the real outer size (a zoomed
+        // borderless window is clamped to the work area). Also clear
+        // WS_THICKFRAME: after the zoom bit drops, tao 0.37.2 treats an
+        // undecorated resizable window as a sizing frame, and DefWindowProc
+        // does the same while WS_THICKFRAME is set. The overlay is not a
+        // user-resizable HWND (R-CT-13).
         const GWL_STYLE: i32 = -16;
-        const WS_MAXIMIZE: i32 = 0x0100_0000;
-        let style = GetWindowLongW(hwnd, GWL_STYLE);
-        if style & WS_MAXIMIZE != 0 {
-            SetWindowLongW(hwnd, GWL_STYLE, style & !WS_MAXIMIZE);
+        let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
+        let cleared = style_without_user_resize(style) & !WS_MAXIMIZE_STYLE;
+        if cleared != style {
+            SetWindowLongW(hwnd, GWL_STYLE, cleared as i32);
         }
         let width = info.rc_monitor.right - info.rc_monitor.left;
         let height = info.rc_monitor.bottom - info.rc_monitor.top;
@@ -3816,9 +3961,12 @@ mod toolwindow {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use std::ffi::c_void;
 
+    const GWL_STYLE: i32 = -16;
     const GWL_EXSTYLE: i32 = -20;
     const WM_STYLECHANGING: u32 = 0x007C;
+    const WM_WINDOWPOSCHANGING: u32 = 0x0046;
     const SUBCLASS_ID: usize = 0x5359_3131; // "SY11"
+    const MONITOR_DEFAULTTONEAREST: u32 = 2;
 
     #[repr(C)]
     struct StyleStruct {
@@ -3826,11 +3974,40 @@ mod toolwindow {
         style_new: u32,
     }
 
+    #[repr(C)]
+    struct WinRect {
+        left: i32,
+        top: i32,
+        right: i32,
+        bottom: i32,
+    }
+
+    #[repr(C)]
+    struct MonitorInfo {
+        cb_size: u32,
+        rc_monitor: WinRect,
+        rc_work: WinRect,
+        flags: u32,
+    }
+
+    #[repr(C)]
+    struct WindowPos {
+        hwnd: *mut c_void,
+        hwnd_insert_after: *mut c_void,
+        x: i32,
+        y: i32,
+        cx: i32,
+        cy: i32,
+        flags: u32,
+    }
+
     #[link(name = "user32")]
     extern "system" {
         fn GetWindowLongW(hwnd: *mut c_void, index: i32) -> i32;
         fn SetWindowLongW(hwnd: *mut c_void, index: i32, value: i32) -> i32;
         fn IsIconic(hwnd: *mut c_void) -> i32;
+        fn MonitorFromWindow(hwnd: *mut c_void, flags: u32) -> *mut c_void;
+        fn GetMonitorInfoW(monitor: *mut c_void, info: *mut MonitorInfo) -> i32;
         fn ShowWindow(hwnd: *mut c_void, cmd: i32) -> i32;
         fn SetWindowPos(
             hwnd: *mut c_void,
@@ -3856,7 +4033,9 @@ mod toolwindow {
 
     /// Runs before tao's own window procedure. Any write to GWL_EXSTYLE keeps
     /// WS_EX_TOOLWINDOW on and WS_EX_APPWINDOW off; other bits (LAYERED,
-    /// TRANSPARENT, TOPMOST) are left exactly as tao asked.
+    /// TRANSPARENT, TOPMOST) are left exactly as tao asked. A GWL_STYLE write
+    /// drops WS_THICKFRAME so the HWND is not a sizing frame. Click-through
+    /// stays on tao's `set_ignore_cursor_events` (exstyle only).
     unsafe extern "system" fn proc_(
         hwnd: *mut c_void,
         msg: u32,
@@ -3865,11 +4044,87 @@ mod toolwindow {
         _id: usize,
         _data: usize,
     ) -> isize {
-        if msg == WM_STYLECHANGING && wparam as i32 == GWL_EXSTYLE && lparam != 0 {
+        if msg == WM_STYLECHANGING && lparam != 0 {
             let change = &mut *(lparam as *mut StyleStruct);
-            change.style_new = overlay_exstyle(change.style_new);
+            if wparam as i32 == GWL_EXSTYLE {
+                change.style_new = overlay_exstyle(change.style_new);
+            } else if wparam as i32 == GWL_STYLE {
+                change.style_new = super::style_without_user_resize(change.style_new);
+            }
+        } else if msg == WM_WINDOWPOSCHANGING && lparam != 0 {
+            clamp_changing_frame(hwnd, lparam);
         }
         DefSubclassProc(hwnd, msg, wparam, lparam)
+    }
+
+    /// Keep the outer rect on the nearest monitor. Does not run while iconic
+    /// or while the origin is the minimize sentinel.
+    unsafe fn clamp_changing_frame(hwnd: *mut c_void, lparam: isize) {
+        if IsIconic(hwnd) != 0 {
+            return;
+        }
+        let Some(monitor) = nearest_monitor(hwnd) else {
+            return;
+        };
+        let pos = &mut *(lparam as *mut WindowPos);
+        let request = super::FrameChange {
+            x: pos.x,
+            y: pos.y,
+            cx: pos.cx,
+            cy: pos.cy,
+            flags: pos.flags,
+        };
+        let Some(fixed) = super::clamp_overlay_frame(request, monitor, false) else {
+            return;
+        };
+        crate::trace_debug(
+            "overlay-frame",
+            &format!(
+                "clamp from={},{},{}x{} to={},{},{}x{}",
+                request.x, request.y, request.cx, request.cy, fixed.x, fixed.y, fixed.cx, fixed.cy
+            ),
+        );
+        pos.x = fixed.x;
+        pos.y = fixed.y;
+        pos.cx = fixed.cx;
+        pos.cy = fixed.cy;
+    }
+
+    unsafe fn nearest_monitor(hwnd: *mut c_void) -> Option<super::MonitorRect> {
+        let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        if monitor.is_null() {
+            return None;
+        }
+        let mut info = MonitorInfo {
+            cb_size: std::mem::size_of::<MonitorInfo>() as u32,
+            rc_monitor: WinRect {
+                left: 0,
+                top: 0,
+                right: 0,
+                bottom: 0,
+            },
+            rc_work: WinRect {
+                left: 0,
+                top: 0,
+                right: 0,
+                bottom: 0,
+            },
+            flags: 0,
+        };
+        if GetMonitorInfoW(monitor, &mut info) == 0 {
+            return None;
+        }
+        let width = info.rc_monitor.right - info.rc_monitor.left;
+        let height = info.rc_monitor.bottom - info.rc_monitor.top;
+        if width <= 0 || height <= 0 {
+            return None;
+        }
+        Some(super::MonitorRect {
+            left: info.rc_monitor.left,
+            top: info.rc_monitor.top,
+            width,
+            height,
+        })
     }
 
     fn hwnd_of(window: &tauri::WebviewWindow) -> Option<*mut c_void> {
@@ -4022,6 +4277,204 @@ mod tests {
     fn may_mutate_overlay_frame_blocks_while_minimized() {
         assert!(!may_mutate_overlay_frame(true));
         assert!(may_mutate_overlay_frame(false));
+    }
+
+    /// Devon 2026-11-30: unmaximized style 0x14CF0000 (WS_THICKFRAME set,
+    /// WS_MAXIMIZE clear) on a 1920×1080 monitor, outer size 1873×1080.
+    #[test]
+    fn overlay_hwnd_is_not_a_sizing_frame_and_a_short_size_is_restored() {
+        const OBSERVED: u32 = 0x14CF_0000;
+        assert!(style_allows_user_resize(OBSERVED));
+        assert_eq!(OBSERVED & WS_MAXIMIZE_STYLE, 0);
+        assert_ne!(OBSERVED & WS_THICKFRAME, 0);
+        let stripped = style_without_user_resize(OBSERVED);
+        assert_eq!(stripped & WS_THICKFRAME, 0);
+        assert_eq!(stripped & !WS_THICKFRAME, OBSERVED & !WS_THICKFRAME);
+        assert!(!style_allows_user_resize(stripped));
+        assert!(!style_allows_user_resize(OBSERVED | WS_MAXIMIZE_STYLE));
+        assert_eq!(
+            style_without_user_resize(OBSERVED | WS_MAXIMIZE_STYLE) & WS_MAXIMIZE_STYLE,
+            WS_MAXIMIZE_STYLE
+        );
+
+        let primary = MonitorRect {
+            left: 0,
+            top: 0,
+            width: 1920,
+            height: 1080,
+        };
+        let shrunk = FrameChange {
+            x: 0,
+            y: 0,
+            cx: 1873,
+            cy: 1080,
+            flags: 0,
+        };
+        assert_eq!(
+            clamp_overlay_frame(shrunk, primary, false),
+            Some(FrameChange {
+                x: 0,
+                y: 0,
+                cx: 1920,
+                cy: 1080,
+                flags: 0,
+            })
+        );
+        let covered = FrameChange {
+            x: 0,
+            y: 0,
+            cx: 1920,
+            cy: 1080,
+            flags: SWP_NOSIZE,
+        };
+        // Size is already the monitor; NOSIZE keeps cx/cy, origin matches.
+        let covered_live = FrameChange {
+            x: 0,
+            y: 0,
+            cx: 1920,
+            cy: 1080,
+            flags: 0,
+        };
+        assert_eq!(clamp_overlay_frame(covered_live, primary, false), None);
+        assert_eq!(clamp_overlay_frame(covered, primary, false), None);
+        assert_eq!(
+            clamp_overlay_frame(
+                FrameChange {
+                    x: 0,
+                    y: 0,
+                    cx: 0,
+                    cy: 0,
+                    flags: SWP_NOSIZE | SWP_NOMOVE,
+                },
+                primary,
+                false
+            ),
+            None
+        );
+        assert_eq!(clamp_overlay_frame(shrunk, primary, true), None);
+        assert_eq!(
+            clamp_overlay_frame(
+                FrameChange {
+                    x: WIN_MINIMIZE_SENTINEL,
+                    y: WIN_MINIMIZE_SENTINEL,
+                    cx: 160,
+                    cy: 28,
+                    flags: 0,
+                },
+                primary,
+                false
+            ),
+            None
+        );
+        let moved = FrameChange {
+            x: 40,
+            y: 0,
+            cx: 1920,
+            cy: 1080,
+            flags: SWP_NOSIZE,
+        };
+        assert_eq!(
+            clamp_overlay_frame(moved, primary, false),
+            Some(FrameChange {
+                x: 0,
+                y: 0,
+                cx: 1920,
+                cy: 1080,
+                flags: SWP_NOSIZE,
+            })
+        );
+        let secondary = MonitorRect {
+            left: -387,
+            top: 1080,
+            width: 1707,
+            height: 1067,
+        };
+        assert_eq!(
+            clamp_overlay_frame(
+                FrameChange {
+                    x: -387,
+                    y: 1080,
+                    cx: 1600,
+                    cy: 1067,
+                    flags: 0,
+                },
+                secondary,
+                false
+            ),
+            Some(FrameChange {
+                x: -387,
+                y: 1080,
+                cx: 1707,
+                cy: 1067,
+                flags: 0,
+            })
+        );
+
+        assert_eq!(
+            size_recovery(1873, 1080, 1920, 1080, 1.0, true),
+            SizeRecovery::Cover
+        );
+        assert_eq!(
+            size_recovery(1873, 1080, 1920, 1080, 1.0, false),
+            SizeRecovery::None
+        );
+        assert_eq!(
+            size_recovery(1280, 800, 1920, 1080, 1.0, false),
+            SizeRecovery::Cover
+        );
+        assert_eq!(
+            size_recovery(1280, 800, 1920, 1080, 1.0, true),
+            SizeRecovery::Cover
+        );
+        assert_eq!(
+            size_recovery(1920, 1080, 1920, 1080, 1.0, true),
+            SizeRecovery::None
+        );
+        assert_eq!(
+            size_recovery(1912, 1072, 1920, 1080, 1.0, true),
+            SizeRecovery::None
+        );
+        assert_eq!(
+            size_recovery(1911, 1080, 1920, 1080, 1.0, true),
+            SizeRecovery::Cover
+        );
+        assert_eq!(
+            size_recovery(1920, 1200, 2880, 1620, 1.5, false),
+            SizeRecovery::Cover
+        );
+        assert_eq!(size_recovery(100, 100, 0, 1080, 1.0, true), SizeRecovery::None);
+
+        assert_eq!(
+            next_recover_attempts(0, SizeRecovery::Cover, true),
+            (1, true)
+        );
+        assert_eq!(
+            next_recover_attempts(3, SizeRecovery::Cover, true),
+            (4, true)
+        );
+        assert_eq!(
+            next_recover_attempts(RECOVER_ATTEMPT_CAP, SizeRecovery::Cover, true),
+            (RECOVER_ATTEMPT_CAP, false)
+        );
+        assert_eq!(
+            next_recover_attempts(2, SizeRecovery::None, true),
+            (0, false)
+        );
+        assert_eq!(
+            next_recover_attempts(2, SizeRecovery::None, false),
+            (2, false)
+        );
+
+        let src = include_str!("interaction.rs");
+        assert!(src.contains("WM_WINDOWPOSCHANGING"));
+        assert!(src.contains("style_without_user_resize"));
+        assert!(src.contains("size_recovery"));
+        let windows = include_str!("../tauri.windows.conf.json");
+        assert!(windows.contains("\"resizable\": false"));
+        assert!(windows.contains("\"maximized\": true"));
+        assert!(windows.contains("\"visible\": true"));
+        let base = include_str!("../tauri.conf.json");
+        assert!(base.contains("\"resizable\": true"));
     }
 
     fn hit(id: &str, x: f64, y: f64, w: f64, h: f64) -> HitRect {

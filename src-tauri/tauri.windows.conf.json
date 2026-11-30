@@ -8,7 +8,7 @@
         "height": 800,
         "fullscreen": false,
         "maximized": true,
-        "resizable": true,
+        "resizable": false,
         "visible": true,
         "decorations": false,
         "transparent": true,
