@@ -227,6 +227,9 @@ Devon 每個工具都人手批。Overlay **唔可以**開啟 `approvals.unattend
 **R-PL-08** 接縫：主面板同計劃之間只有一條 1px 線，冇粗 T 字、冇縫；計劃有 16px 格紋。
 - 來源：美術監督 PR3b §2a、PR3c。驗收（盒）：1:1 截圖。狀態：❓ / ✅(盒)。
 
+**R-PL-11** 計劃預覽嘅行內 code 同對話氣泡同一款晶片（Devon 2026-11-30 15:56 London：「唔係大小啊」；同一段 `MQL4_AutoCompile`／`MQL5_AutoCompile` 喺對話有格，喺計劃預覽係幼字，後面嘅視窗仲從字母透出嚟）。預覽同對話用同一份 Markdown，反引號係 `<code>`。`.plan-body :not(pre) > code` 用對話 `.bubble.bot code` 嗰套：`font: 400 var(--fs-meta)/1.4 var(--font-mono)`（IBM Plex Mono）、`padding: 0 4px`、`background: var(--bot-5)`、`border: 1px solid var(--bot-20)`、`border-radius: var(--r-xs)`、字色 `#14142b`。換行保持 R-MD-12：`display: inline`（唔好返 inline-flex）、`white-space: pre-wrap`、`overflow-wrap: anywhere`、`box-decoration-break: clone`，長路徑先斷得開。圍欄 `pre` 仍然黑底白字（R-MD-04），唔好套晶片。「原文」（`.plan-source`）係原始 Markdown，已經係 12px mono 坐喺自己嘅白底，唔套晶片。計劃紙底（`.plan-window`，同落定之後搬咗去 hit host 嘅 `.plan-fit`）用實色 `#f8f8fc`，16px 格紋留低（R-PL-08）；唔好再係 `rgba(248,248,252,.92)`，否則字母同晶片會合成到後面嘅視窗。唔好把成塊計劃塗黑。光球外觀唔改（R-OB-01）。文字大小仍然跟 `--text-scale`，唔靠把 `zoom` 搬去計劃窗。
+- 驗收（單元）：`plan-resize.test.js`「R-PL-11 …」。狀態：❓ / ❓(Win)。
+
 ---
 
 ## 4. 光球外觀（R-OB）
@@ -545,7 +548,7 @@ config.json 唔好為呢件事重寫其他 key（看板、顯示名、工具細�
 - 驗收（盒）：開一個 bot，掣顯示「一般」。Shift+Tab 去「Plan」，掣同輸入框有強調色。打一句普通話送出，氣泡係原文加「Plan」，請求 body 係 `/plan <原文>`。再送 `/plan 已有` 唔會變成 `/plan /plan`。再循環去「旁問」，送一句，body 係 `/btw <原文>`，氣泡加「旁問」。忙緊時旁問直接送出，唔出現排隊或 steer。送 `/stop` 或 `/renew` 唔加前綴，忙緊時 `/stop` 仍然停止。若伺服器指令清單冇 `/btw`，「旁問」唔出現。重開 overlay，呢個 bot 仍然係上次嘅模式，另一個 bot 係一般。config.json 只係嗰個 bot 多咗 `compose_mode`。返去一般之後嗰個鍵消失，其他鍵唔重寫。
 - 狀態：❓ / ❓（單元測試）；Win 未驗。
 
-**R-MD-12** 長 code／引用唔好橫向行出面板（Devon 2026-11-20：「被 quote/code 的內容可以 word wrap 嗎，長到我都看不到」）。助手訊息（主面板同子光球面板）同計劃視窗入面嘅 code block（`white-space: pre-wrap`）、行內 code（普通 inline，唔再係 inline-flex，可以斷行）、引用 blockquote 一律自動換行，用 `overflow-wrap: anywhere`；code block 黑底白字同「複製」掣不變（R-MD-04）。表格仍然自己橫向捲動。
+**R-MD-12** 長 code／引用唔好橫向行出面板（Devon 2026-11-20：「被 quote/code 的內容可以 word wrap 嗎，長到我都看不到」）。助手訊息（主面板同子光球面板）同計劃視窗入面嘅 code block（`white-space: pre-wrap`）、行內 code（普通 inline，唔再係 inline-flex，可以斷行）、引用 blockquote 一律自動換行，用 `overflow-wrap: anywhere`；code block 黑底白字同「複製」掣不變（R-MD-04）。表格仍然自己橫向捲動。計劃預覽行內 code 嘅晶片樣見 R-PL-11，唔好為咗晶片改返 inline-flex。
 
 ---
 

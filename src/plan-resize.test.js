@@ -133,6 +133,46 @@ test("R-PL-09 a settled plan keeps its resize handle live (is-seam-grow stays on
   assert.match(main, /phase === "grown"\) plan\.dataset\.resizeReady = "1"/);
 });
 
+test("R-PL-11 plan preview inline code uses the chat chip; the paper is opaque", () => {
+  const chipStart = css.indexOf(".bubble.bot code,");
+  const chipEnd = css.indexOf(".kanban-priority-icon");
+  assert.ok(chipStart >= 0 && chipEnd > chipStart);
+  const chip = css.slice(chipStart, chipEnd);
+  assert.match(chip, /\.plan-body :not\(pre\) > code,/);
+  assert.match(chip, /font: 400 var\(--fs-meta\)\/1\.4 var\(--font-mono\);/);
+  assert.match(chip, /padding: 0 4px;/);
+  assert.match(chip, /background: var\(--bot-5\);/);
+  assert.match(chip, /border: 1px solid var\(--bot-20\);/);
+  assert.match(chip, /border-radius: var\(--r-xs\);/);
+  assert.match(chip, /color: #14142b;/);
+  assert.doesNotMatch(chip, /\.plan-source/);
+  assert.doesNotMatch(chip, /pre > code/);
+  // The chip rule says inline-flex. R-MD-12 comes later and keeps display:inline
+  // so a long path still wraps (box-decoration-break clones the chip per line).
+  const wrapAt = css.indexOf(".bubble.bot :not(pre) > code,\n.plan-body :not(pre) > code {\n  display: inline;");
+  assert.ok(wrapAt > chipStart);
+  assert.match(css.slice(wrapAt, wrapAt + 280), /box-decoration-break: clone;/);
+  assert.match(css, /\.plan-body pre \{[^}]*background:\s*#000/s);
+  assert.match(css, /\.plan-body pre code \{[^}]*background:\s*none/s);
+  for (const sel of [
+    ".plan-window {",
+    ".morph .plan-window.is-seam-grow > .plan-fit {",
+    ".plan-hit-host > .plan-window.is-seam-grow > .plan-fit {",
+  ]) {
+    const start = css.indexOf(sel);
+    assert.ok(start >= 0, sel);
+    const body = css.slice(start, css.indexOf("}", start));
+    assert.match(body, /#f8f8fc/);
+    assert.match(body, /var\(--grid-size\)/);
+    assert.doesNotMatch(body, /rgba\(248,\s*248,\s*252,\s*\.92\)/);
+  }
+  const sourceAt = css.indexOf("\n.plan-source {");
+  const source = css.slice(sourceAt, css.indexOf("}", sourceAt));
+  assert.match(source, /font: 400 12px\/1\.45 var\(--font-mono\);/);
+  assert.match(source, /background: rgb\(255 255 255 \/ \.94\);/);
+  assert.doesNotMatch(css, /\.morph-orb[^{]*\{[^}]*#f8f8fc/s);
+});
+
 test("R-MD-12 code, inline code and quotes wrap in chat and plan", () => {
   for (const sel of [".bubble.bot pre", ".plan-body pre"]) {
     const m = css.match(new RegExp("\\n" + sel.replace(/\./g, "\\.") + " \\{[^}]*\\}"));

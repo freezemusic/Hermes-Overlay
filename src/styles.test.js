@@ -960,7 +960,7 @@ test("orbs, bubbles, toasts, and kanban keep the mapped class names", () => {
   assert.match(css, /\.bot-btn::before,[\s\S]*?rgb\(var\(--bot-rgb\) \/ \.55\)/);
   assert.match(css, /\.plan-window \{[^}]*border:\s*1px solid var\(--nous-blue\)/s);
   assert.match(css, /\.plan-window \{[^}]*border-radius:\s*var\(--r-panel\)/s);
-  assert.match(css, /\.plan-window \{[^}]*rgba\(248,\s*248,\s*252,\s*\.92\)/s);
+  assert.match(css, /\.plan-window \{[^}]*#f8f8fc/s);
   assert.match(css, /\.morph\[data-state="panel"\]:not\(\.is-morphing\):not\(\.is-collapsing\) \{[^}]*overflow:\s*visible/s);
   assert.match(css, /\.morph\.is-collapsing \.center-panel,\s*\n\.morph\.is-collapsing \.content,\s*\n\.morph\.is-collapsing \.morph-body \{[^}]*overflow:\s*hidden/s);
   assert.match(css, /\[data-plan-open="1"\]:not\(\.is-collapsing\) \.plan-window:not\(\[hidden\]\):not\(\.is-plan-parked\) \*,[\s\S]*?pointer-events:\s*auto !important/);
