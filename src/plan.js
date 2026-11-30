@@ -55,6 +55,116 @@ export function isReadablePlanPath(path) {
   return file.length > 3 && !file.includes("/") && file.toLowerCase().endsWith(".md");
 }
 
+/**
+ * R-PL-10: fields a live `write_file` / `patch` event may attach.
+ * Anything that is not a `.hermes/plans/*.md` path is dropped here as well as in Rust.
+ */
+export function livePlanCarry(payload) {
+  if (!payload || typeof payload !== "object") return null;
+  const plan = payload.plan && typeof payload.plan === "object" ? payload.plan : null;
+  const refs = Array.isArray(payload.plan_refs) ? payload.plan_refs.map((item) => String(item || "")).filter(Boolean) : [];
+  const patch = payload.plan_patch && typeof payload.plan_patch === "object" ? payload.plan_patch : null;
+  const content = String(plan?.content || "");
+  const hasPlan = !!content && isHermesPlanPath(plan?.path);
+  const planRefs = refs.filter((item) => isHermesPlanPath(item));
+  const old = String(patch?.old ?? "");
+  const hasPatch = !!patch && !!old && isHermesPlanPath(patch.path);
+  if (!hasPlan && !planRefs.length && !hasPatch) return null;
+  return {
+    plan: hasPlan ? { path: String(plan.path), content } : null,
+    plan_refs: planRefs,
+    plan_patches: hasPatch ? [{
+      path: String(patch.path),
+      old,
+      new: String(patch.new ?? ""),
+      id: String(patch.id || payload.tool_id || ""),
+    }] : [],
+  };
+}
+
+/** Last finished bot message of the current turn. A live bubble and a side answer do not count. */
+export function turnBotForPlan(messages) {
+  const list = messages || [];
+  let start = 0;
+  for (let index = list.length - 1; index >= 0; index -= 1) {
+    if (list[index]?.role === "user") {
+      start = index;
+      break;
+    }
+  }
+  for (let index = list.length - 1; index >= start; index -= 1) {
+    const message = list[index];
+    if (message?.role === "bot" && !message.side && !message.live) return message;
+  }
+  return null;
+}
+
+function pushPlanRef(refs, found) {
+  const path = String(found || "");
+  if (!path || !isHermesPlanPath(path)) return refs;
+  if (isReadablePlanPath(path)) {
+    const next = refs.filter((have) => have !== path);
+    next.push(path);
+    return next;
+  }
+  if (refs.includes(path)) return refs;
+  return [...refs, path];
+}
+
+/** Attach one live carry onto a bot message, using the same fields history already uses. */
+export function applyLivePlanCarry(message, carry) {
+  if (!message || message.role !== "bot" || !carry) return false;
+  let changed = false;
+  if (carry.plan && String(carry.plan.content || "") && isHermesPlanPath(carry.plan.path)) {
+    const next = { path: String(carry.plan.path), content: String(carry.plan.content) };
+    if (message.plan?.path !== next.path || message.plan?.content !== next.content) {
+      message.plan = next;
+      changed = true;
+    }
+  }
+  let refs = Array.isArray(message.plan_refs) ? message.plan_refs.slice() : [];
+  for (const path of carry.plan_refs || []) {
+    const next = pushPlanRef(refs, path);
+    if (next !== refs) {
+      refs = next;
+      changed = true;
+    }
+  }
+  if (changed || (carry.plan_refs || []).length) {
+    if (refs.length) message.plan_refs = refs;
+  }
+  if (!Array.isArray(message.plan_patches)) {
+    if ((carry.plan_patches || []).length) message.plan_patches = [];
+  }
+  for (const patch of carry.plan_patches || []) {
+    const path = String(patch?.path || "");
+    const old = String(patch?.old ?? "");
+    if (!path || !old || !isHermesPlanPath(path)) continue;
+    if (!Array.isArray(message.plan_patches)) message.plan_patches = [];
+    const id = String(patch.id || "");
+    if (id && message.plan_patches.some((item) => item.id === id)) continue;
+    message.plan_patches.push({ path, old, new: String(patch.new ?? ""), ...(id ? { id } : {}) });
+    changed = true;
+  }
+  return changed;
+}
+
+/**
+ * Put a live plan carry on this turn's last finished bot message.
+ * With no such message yet, keep it on `pending` until that message finishes.
+ */
+export function plantLivePlan(messages, carry, pending) {
+  const target = turnBotForPlan(messages);
+  if (target) {
+    if (pending) applyLivePlanCarry(target, pending);
+    applyLivePlanCarry(target, carry);
+    return { attached: true, pending: null };
+  }
+  const bag = pending && pending.role === "bot" ? pending : { role: "bot", text: "" };
+  applyLivePlanCarry(bag, carry);
+  return { attached: false, pending: bag };
+}
+
 /** The newest readable full path any tool call used for this plan file. */
 export function latestPlanPath(messages, base) {
   const list = messages || [];
@@ -545,8 +655,9 @@ function latestTurn(messages) {
 }
 
 /**
- * The latest turn still has no write_file body. Live tool events do not
- * carry write_file arguments. An older file plan does not cancel a later turn.
+ * The latest turn still has no write_file body, so the turn-end history reread
+ * still has to bring it (R-PL-01). A live `write_file` that already carried the
+ * body does not need that reread. An older file plan does not cancel a later turn.
  */
 export function planNeedsFileCatchUp(messages) {
   const turn = latestTurn(messages);

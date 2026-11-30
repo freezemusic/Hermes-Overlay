@@ -176,6 +176,14 @@ pub enum TurnEvent {
         phase: String,
         name: String,
         preview: String,
+        /// Stable id from `tool_id`. Empty when the event has none.
+        tool_id: String,
+        /// `write_file` body for `.hermes/plans/*.md` only. Clipped to 512 KB.
+        plan: Option<PlanFile>,
+        /// Plan paths this call touched. An absolute path is what the live read uses.
+        plan_refs: Vec<String>,
+        /// One successful `patch` on a plan file. None until the call completes cleanly.
+        plan_patch: Option<PlanPatch>,
     },
     ApprovalRequest {
         run_id: String,
@@ -1473,6 +1481,87 @@ fn attach_plan(messages: &mut [UiMessage], last_bot: Option<usize>, plan: Option
     if let (Some(index), Some(plan)) = (last_bot, plan) {
         messages[index].plan = Some(plan);
     }
+}
+
+/// Plan fields a live tool event may carry (R-PL-10).
+/// Only `write_file` and `patch` on `.hermes/plans/*.md`. Every other tool, and
+/// every other path, stays empty so a shell command is not copied into the preview.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolPlanCarry {
+    pub tool_id: String,
+    pub plan: Option<PlanFile>,
+    pub plan_refs: Vec<String>,
+    pub plan_patch: Option<PlanPatch>,
+}
+
+fn tool_event_args(payload: &Value) -> Value {
+    let raw = payload
+        .get("args")
+        .or_else(|| payload.get("arguments"))
+        .cloned()
+        .unwrap_or(Value::Null);
+    match raw {
+        Value::String(text) => serde_json::from_str::<Value>(&text).unwrap_or(Value::Null),
+        other => other,
+    }
+}
+
+fn tool_event_id(payload: &Value) -> String {
+    for key in ["tool_id", "tool_call_id", "id"] {
+        if let Some(text) = payload.get(key).and_then(Value::as_str) {
+            let text = text.trim();
+            if !text.is_empty() {
+                return text.to_string();
+            }
+        }
+    }
+    String::new()
+}
+
+/// A completed call whose result says the file did not change.
+fn tool_event_result_failed(payload: &Value) -> bool {
+    let Some(result) = payload.get("result") else {
+        return false;
+    };
+    let parsed = result.as_str().and_then(|text| serde_json::from_str::<Value>(text).ok());
+    let result = parsed.as_ref().unwrap_or(result);
+    if result.get("success").and_then(Value::as_bool) == Some(false) {
+        return true;
+    }
+    result
+        .get("error")
+        .map(|err| !err.is_null() && err.as_str() != Some(""))
+        .unwrap_or(false)
+}
+
+/// `include_patch` is true only for a completion that is not already marked failed.
+/// The write body is carried as soon as the arguments arrive. A failed patch keeps
+/// the path (so the live read can still open the file) and drops the replacement.
+pub fn tool_plan_carry(name: &str, payload: &Value, include_patch: bool) -> ToolPlanCarry {
+    let tool_id = tool_event_id(payload);
+    let mut carry = ToolPlanCarry {
+        tool_id,
+        plan: None,
+        plan_refs: Vec::new(),
+        plan_patch: None,
+    };
+    if name != "write_file" && name != "patch" {
+        return carry;
+    }
+    let args = tool_event_args(payload);
+    if !args.is_object() {
+        return carry;
+    }
+    let path = tool_arg_str(&args, &["path", "file_path"]);
+    if !is_hermes_plan_path(&path) {
+        return carry;
+    }
+    collect_plan_refs(&Value::String(path), &mut carry.plan_refs);
+    carry.plan = plan_file_from_write_args(name, &args);
+    if include_patch && !tool_event_result_failed(payload) {
+        carry.plan_patch = plan_patch_from_call(&carry.tool_id, name, &args);
+    }
+    carry
 }
 
 fn clarify_subject(args: &Value) -> String {
@@ -4217,10 +4306,15 @@ where
             } else {
                 preview
             };
+            let carry = tool_plan_carry(&name, &payload, phase == "completed");
             on_event(TurnEvent::Tool {
                 phase,
                 name,
                 preview,
+                tool_id: carry.tool_id,
+                plan: carry.plan,
+                plan_refs: carry.plan_refs,
+                plan_patch: carry.plan_patch,
             });
             false
         }
@@ -6406,6 +6500,44 @@ mod tests {
         assert_eq!(bot.plan_refs, vec![path.to_string()], "the full server path is kept for the live read");
         assert_eq!(plan_ref_in("see `.hermes\\plans\\x.md` now").as_deref(), Some(".hermes/plans/x.md"));
         assert!(plan_ref_in("notes/x.md").is_none());
+    }
+
+    #[test]
+    fn a_live_tool_payload_carries_only_a_plan_file() {
+        let path = r"C:\Users\freez\Desktop\MetaTrader Workbench\.hermes\plans\2026-12-01_011100-mt4-mt5-backtest.md";
+        let content = "# Backtest\n";
+        let sse = json!({
+            "tool_name": "write_file",
+            "arguments": json!({"path": path, "content": content}).to_string()
+        });
+        let carried = tool_plan_carry("write_file", &sse, false);
+        assert_eq!(carried.plan.as_ref().map(|file| file.content.as_str()), Some(content));
+        assert_eq!(carried.plan_refs, vec![path.to_string()]);
+        assert!(carried.plan_patch.is_none());
+
+        let notes = json!({"args": {"path": "/tmp/notes.txt", "content": "not a plan"}});
+        let ignored = tool_plan_carry("write_file", &notes, true);
+        assert!(ignored.plan.is_none() && ignored.plan_refs.is_empty() && ignored.plan_patch.is_none());
+
+        let edit = json!({"tool_id": "e1", "args": {"path": path, "content": content}});
+        let not_write = tool_plan_carry("edit_file", &edit, true);
+        assert_eq!(not_write.tool_id, "e1");
+        assert!(not_write.plan.is_none() && not_write.plan_refs.is_empty());
+
+        let soft = json!({
+            "tool_id": "p",
+            "args": {"path": path, "old_string": "A", "new_string": "B"},
+            "result": {"success": false}
+        });
+        let dropped = tool_plan_carry("patch", &soft, true);
+        assert!(dropped.plan_patch.is_none());
+        assert_eq!(dropped.plan_refs, vec![path.to_string()]);
+
+        let huge = "h".repeat(PLAN_FILE_MAX_BYTES + 40);
+        let clipped = tool_plan_carry("write_file", &json!({"args": {"path": path, "content": huge}}), true);
+        let body = clipped.plan.expect("clipped body").content;
+        assert!(body.len() <= PLAN_FILE_MAX_BYTES + 3);
+        assert!(body.ends_with('…'));
     }
 
     #[test]
