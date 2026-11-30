@@ -232,6 +232,7 @@ import {
   createDodgeSettle,
   dodgeCoverKey,
   boxCentre,
+  SUBORB_ARC_OUTSET_PX,
   separateSuborbDrop,
   suborbCentreRejected,
   suborbPlaceCentre,
@@ -12481,7 +12482,7 @@ function endOrbDrag(event) {
   // dropped, even next to its home; only 「所有光球返原位」 goes back.
   let point = drag.point || drag.origin;
   if (isSuborbId(drag.id)) {
-    const radius = suborbSizePx(ORB) / 2;
+    const radius = suborbSizePx(ORB) / 2 + SUBORB_ARC_OUTSET_PX;
     const others = [];
     document.querySelectorAll(".morph[data-kind='suborb']").forEach((node) => {
       if ((node.dataset.botId || "") === drag.id) return;

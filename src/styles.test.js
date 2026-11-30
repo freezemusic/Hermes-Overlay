@@ -1058,7 +1058,7 @@ test("orbs, bubbles, toasts, and kanban keep the mapped class names", () => {
   assert.doesNotMatch(css, /0 0 0 5px rgb\(0 0 0/);
   assert.match(css, /\.bot-btn\.is-thinking \.spinner,\s*\.bot-btn\.is-waiting \.spinner \{[^}]*animation:\s*none/s);
   assert.match(css, /conic-gradient\(from var\(--arc-origin/);
-  assert.match(css, /--arc-sweep:\s*24deg/);
+  assert.match(css, /--arc-sweep:\s*60deg/);
   assert.match(css, /\.kanban-col-head:lang\(en\)/);
   assert.match(css, /\.bot-btn \.spinner \{[^}]*border:\s*1px solid transparent/s);
   assert.match(css, /\.bot-btn \.spinner \{[^}]*border-top-color:\s*var\(--bot-60\)/s);

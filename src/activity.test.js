@@ -151,10 +151,10 @@ test("quiet fade is class steps, and grey is not a stall signal", () => {
   assert.equal(faded.opacity, 0.5);
   assert.equal(faded.turn, 90);
   assert.deepEqual(grey, {
-    phase: "wait", turn: 0, sweep: 24, origin: -12, color: "#616191", opacity: 0.8,
+    phase: "wait", turn: 0, sweep: 60, origin: -30, color: "#14142b", opacity: 0.7, weight: 2,
   });
-  assert.equal(arcPaint(hand, 90_000, { suborb: true }).sweep, 45);
-  assert.equal(arcPaint(hand, 90_000, { suborb: true }).origin, -22.5);
+  assert.equal(arcPaint(hand, 90_000, { suborb: true }).sweep, 90);
+  assert.equal(arcPaint(hand, 90_000, { suborb: true }).origin, -45);
   const stall = arcPaint({ deg: 0, lastStep: null, since: 0 }, 90_000);
   assert.equal(stall.color, grey.color);
   assert.equal(stall.phase, "wait");
@@ -168,12 +168,19 @@ test("quiet fade is class steps, and grey is not a stall signal", () => {
   assert.doesNotMatch(arcFns, /offsetWidth/);
   assert.match(arcFns, /noteArcEvent/);
   assert.match(css, /transition:\s*transform 240ms cubic-bezier\(\.2,\.8,\.2,1\)/);
-  assert.match(css, /--arc-sweep:\s*24deg/);
-  assert.match(css, /--arc-sweep:\s*45deg/);
-  assert.match(css, /--arc-color:\s*#616191/);
+  assert.match(css, /--arc-sweep:\s*60deg/);
+  assert.match(css, /--arc-origin:\s*-30deg/);
+  assert.match(css, /--arc-sweep:\s*90deg/);
+  assert.match(css, /--arc-origin:\s*-45deg/);
+  assert.match(css, /--arc-color:\s*#14142b/);
+  assert.match(css, /color-mix\(in srgb, rgb\(var\(--bot-rgb\)\) 75%, #14142b\)/);
+  assert.match(css, /transparent 14px, #000 14px, #000 15px/);
+  assert.match(css, /transparent 13px, #000 13px, #000 15px/);
+  assert.match(css, /transparent 6px, #000 6px, #000 8px/);
+  assert.match(css, /inset:\s*-2\.5px/);
+  assert.match(main, /SUBORB_ARC_OUTSET_PX/);
   assert.match(css, /--arc-opacity:\s*\.7/);
   assert.match(css, /--arc-opacity:\s*\.5/);
-  assert.match(css, /--arc-opacity:\s*\.8/);
   assert.match(css, /conic-gradient\(from var\(--arc-origin/);
   assert.doesNotMatch(css, /orb-activity-tick/);
   assert.match(css, /\.bot-btn \.spinner \{[^}]*pointer-events:\s*none/s);

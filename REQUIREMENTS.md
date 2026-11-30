@@ -248,7 +248,7 @@ Devon 每個工具都人手批。Overlay **唔可以**開啟 `approvals.unattend
 - 來源：美術監督 v20（DESIGN-REVIEW）；SPEC §10.5–10.6。驗收（盒）：1:1 截圖；思考完弧即刻消失。狀態：❓ / ❓。
 - R-OB-09 係未接納提案，唔取代呢條。美術監督同 Devon 未按 R-OB-01 批准之前，已接受嘅標準仍然係呢條。
 
-**R-OB-09**（未接納，未當驗收。外觀改動，要美術監督同 Devon 按 R-OB-01 都批准；批准之前唔取代 R-OB-04。）收埋光球嘅弧係時針：真活動事件（`send`、`run.started`、`tool`、`tool.progress`、`delta`）向前跳 30°，240ms `cubic-bezier(.2,.8,.2,1)`，角度只增，最多每 1000ms 一跳；冇事件就停住。靜音用 class：0–30s opacity 1、30s .7、60s .5。90 秒仍然忙：弧變 `#616191`、由 90° 縮到 24°（19.8px 子光球係 45°）、opacity .8、停喺 12 點，淺色同深色底都要睇到，而且冇動畫。新事件即刻返 bot 色同 90°，跳一格，重計靜音。`prefers-reduced-motion` 仍然跳 30°，但瞬間到位、冇 transition；灰色短弧照出。灰色只表示靜咗 90 秒，唔係 stall；面板字仍然係「等候中」。`status`、清單 `busy`、`running`、`session.active_list` 仍然話行緊都唔算一跳，亦唔加輪詢。子光球：呢條 session 自己嘅串流事件先跳；淨係 reconcile 話 running、又冇串流事件，就由 running 變成真嗰刻起計同一段靜音同 90 秒灰弧，父光球嘅事件唔會幫佢跳。`pointer-events: none`，命中區唔變。閒置時唔好跑循環計時。
+**R-OB-09**（未接納，未當驗收。外觀改動，要美術監督同 Devon 按 R-OB-01 都批准；批准之前唔取代 R-OB-04。）收埋光球嘅弧係時針：真活動事件（`send`、`run.started`、`tool`、`tool.progress`、`delta`）向前跳 30°，240ms `cubic-bezier(.2,.8,.2,1)`，角度只增，最多每 1000ms 一跳；冇事件就停住。靜音用 class：0–30s opacity 1、30s .7、60s .5。90 秒仍然忙：弧變 `#14142b`、2px、opacity .7、主光球 60°（origin -30deg，貼實心碟內緣）、子光球 90°（origin -45deg，貼碗內緣）、停喺 12 點。對住碟或碗直接下面嗰截，對比至少 3:1。子光球忙碌弧內緣離未釘虛線外緣至少 1.5px；若佔用子光球之間 8px，間距計弧外緣。新事件即刻返 bot 色同 90°，跳一格，重計靜音。`prefers-reduced-motion` 仍然跳 30°，但瞬間到位、冇 transition；灰色短弧照出。灰色只表示靜咗 90 秒，唔係 stall；面板字仍然係「等候中」。`status`、清單 `busy`、`running`、`session.active_list` 仍然話行緊都唔算一跳，亦唔加輪詢。子光球：呢條 session 自己嘅串流事件先跳；淨係 reconcile 話 running、又冇串流事件，就由 running 變成真嗰刻起計同一段靜音同 90 秒灰弧，父光球嘅事件唔會幫佢跳。`pointer-events: none`，命中區唔變。閒置時唔好跑循環計時。
 - 來源：Devon 2026-11-30 17:09 London 揀咗美術監督嘅時針；之前 16:29 話好少用、改動保持小。@BkashJosi 建議環上有 still-running tick。
 - 狀態：❓ 未接納／未驗收（等 R-OB-01）。代碼只係提案，合併之前唔算改咗已接受外觀。
 

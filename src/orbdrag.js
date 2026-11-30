@@ -144,6 +144,12 @@ export const TETHER_LONG_PX = 160;
 export const TETHER_LONG_MID_OPACITY = 0.35;
 /** Edge-to-edge air kept after a sub-orb drop. */
 export const SUBORB_DROP_GAP_PX = 8;
+/**
+ * Busy arc on a sub-orb: 1px stroke whose inner edge is 1.5px outside the
+ * dashed ring. The ring's outer edge is the disc edge, so the arc's outer
+ * edge sits this far past the disc. Drop spacing counts that outer edge.
+ */
+export const SUBORB_ARC_OUTSET_PX = 2.5;
 
 /**
  * Shorten a centre-to-centre segment so it starts `parentRadius + parentGap`

@@ -535,22 +535,29 @@ html, body {
   display: block;
   animation: none;
   border: 0;
+  /* Busy arc sits on the solid-disc edge, darkened so a light bot still reads. */
+  --arc-color: color-mix(in srgb, rgb(var(--bot-rgb)) 75%, #14142b);
   background: conic-gradient(from var(--arc-origin, 0deg), var(--arc-color, var(--bot-60)) var(--arc-sweep, 90deg), transparent 0);
-  -webkit-mask: radial-gradient(circle closest-side, transparent calc(100% - 1.5px), #000 calc(100% - 1px));
-  mask: radial-gradient(circle closest-side, transparent calc(100% - 1.5px), #000 calc(100% - 1px));
+  -webkit-mask: radial-gradient(circle, transparent 14px, #000 14px, #000 15px, transparent 15px);
+  mask: radial-gradient(circle, transparent 14px, #000 14px, #000 15px, transparent 15px);
   opacity: var(--arc-opacity, 1);
   transform: rotate(var(--arc-turn, 0deg));
   transition: transform 240ms cubic-bezier(.2,.8,.2,1);
 }
 .bot-btn.is-arc-30 { --arc-opacity: .7; }
 .bot-btn.is-arc-60 { --arc-opacity: .5; }
+/* 90s: 2px ink arc on the inner edge of the solid core (r13–15 of the 44px disc). */
 .bot-btn.is-arc-wait {
-  --arc-opacity: .8;
-  --arc-sweep: 24deg;
-  --arc-origin: -12deg;
-  --arc-color: #616191;
+  --arc-opacity: .7;
+  --arc-sweep: 60deg;
+  --arc-origin: -30deg;
+  --arc-color: #14142b;
 }
-.bot-btn.is-arc-wait .spinner { transition: none; }
+.bot-btn.is-arc-wait .spinner {
+  transition: none;
+  -webkit-mask: radial-gradient(circle, transparent 13px, #000 13px, #000 15px, transparent 15px);
+  mask: radial-gradient(circle, transparent 13px, #000 13px, #000 15px, transparent 15px);
+}
 
 .bot-btn.is-thinking::before { opacity: 1; }
 
@@ -4083,7 +4090,8 @@ html[data-pass="1"] .plan-hit-host * {
 .suborb-disc.is-waiting::after {
   content: "";
   position: absolute;
-  inset: -2px;
+  /* 1px stroke. Inner edge is 1.5px outside the disc (the dashed ring's outer edge). */
+  inset: -2.5px;
   z-index: 4;
   border-radius: inherit;
   border: 0;
@@ -4098,13 +4106,18 @@ html[data-pass="1"] .plan-hit-host * {
 }
 .suborb-disc.is-arc-30 { --arc-opacity: .7; }
 .suborb-disc.is-arc-60 { --arc-opacity: .5; }
+/* 90s: 2px ink arc on the bowl, inside the dashed ring (r6–8 of the 19.8px disc). */
 .suborb-disc.is-arc-wait {
-  --arc-opacity: .8;
-  --arc-sweep: 45deg;
-  --arc-origin: -22.5deg;
-  --arc-color: #616191;
+  --arc-opacity: .7;
+  --arc-sweep: 90deg;
+  --arc-origin: -45deg;
+  --arc-color: #14142b;
 }
-.suborb-disc.is-arc-wait::after { transition: none; }
+.suborb-disc.is-arc-wait::after {
+  transition: none;
+  -webkit-mask: radial-gradient(circle, transparent 6px, #000 6px, #000 8px, transparent 8px);
+  mask: radial-gradient(circle, transparent 6px, #000 6px, #000 8px, transparent 8px);
+}
 .suborb-disc.has-plan .unread-dot {
   display: block;
   background: rgb(var(--bot-rgb));

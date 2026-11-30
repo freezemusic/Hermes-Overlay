@@ -121,10 +121,11 @@ export function arcPaint(hand, now, { suborb = false } = {}) {
     return {
       phase,
       turn: 0,
-      sweep: suborb ? 45 : 24,
-      origin: suborb ? -22.5 : -12,
-      color: "#616191",
-      opacity: 0.8,
+      sweep: suborb ? 90 : 60,
+      origin: suborb ? -45 : -30,
+      color: "#14142b",
+      opacity: 0.7,
+      weight: 2,
     };
   }
   const opacity = phase === "fade60" ? 0.5 : phase === "fade30" ? 0.7 : 1;
