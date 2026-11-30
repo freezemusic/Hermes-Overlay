@@ -6,6 +6,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- 回合未完（例如仲等緊 clarify）時，「睇計劃」會顯示剛寫入 `.hermes/plans/*.md` 嘅正文，即時讀檔用工具事件入面嘅絕對路徑。回合結束之後仍然用對話紀錄（R-PL-01、R-PL-10）。
+
 ## [0.3.1] - 2026-11-27
 
 **狀態**：預先發佈（tag `v0.3.1`）。相對 v0.3.0 只有下面三個子光球修正（[#38](https://github.com/freezemusic/Hermes-Overlay/pull/38)、[#39](https://github.com/freezemusic/Hermes-Overlay/pull/39)、[#40](https://github.com/freezemusic/Hermes-Overlay/pull/40)）、安裝文件（[#37](https://github.com/freezemusic/Hermes-Overlay/pull/37)）同版本號 0.3.1。Windows：Devon 在已安裝的 `55563dc` 上確認收埋嘅子光球收到回覆只彈預覽膠囊，冇再露出成塊磨砂面板。附件仍然沒有用真模型驗證；英文介面的輸入框提示仍然是中文。

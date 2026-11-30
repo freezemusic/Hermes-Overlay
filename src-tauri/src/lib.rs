@@ -2636,13 +2636,37 @@ fn dispatch_turn(app: &AppHandle, profile: &str, event: TurnEvent, keep_busy: bo
             phase,
             name,
             preview,
-        } => stamp(serde_json::json!({
+            tool_id,
+            plan,
+            plan_refs,
+            plan_patch,
+        } => {
+            let mut payload = serde_json::json!({
                 "type": "tool",
                 "profile": profile,
                 "phase": phase,
                 "name": name,
                 "preview": preview,
-            })),
+            });
+            if !tool_id.is_empty() {
+                payload["tool_id"] = serde_json::json!(tool_id);
+            }
+            if let Some(plan) = plan {
+                payload["plan"] = serde_json::json!({ "path": plan.path, "content": plan.content });
+            }
+            if !plan_refs.is_empty() {
+                payload["plan_refs"] = serde_json::json!(plan_refs);
+            }
+            if let Some(patch) = plan_patch {
+                payload["plan_patch"] = serde_json::json!({
+                    "id": patch.id,
+                    "path": patch.path,
+                    "old": patch.old,
+                    "new": patch.new,
+                });
+            }
+            stamp(payload);
+        }
         TurnEvent::Finished { outcome, detail, run_id } => {
             let denied = hermes::text_is_permission_denied(&detail)
                 || detail == hermes::session_read_only_reason();

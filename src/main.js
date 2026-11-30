@@ -10,7 +10,7 @@ import { installLinkGuard } from "./linkguard.js";
 import { attachPayload, attachRefusal, attachSendBlock, base64FromDataUrl, buildContextText, chipText, clipboardImageFiles, dragHasFiles, droppedFiles, makeAttachment, pastedImageName } from "./attach.js";
 import { formatToastClock, orbMotion, reduceActivity, statusAfterWatchdog, TOAST_MS } from "./activity.js";
 import { logQuietRefreshFailure, openHistory, schedulePlanFileCatchUp } from "./history-open.js";
-import { planRefFor, historyPlanRecord, livePlanRecord, latestPlanPath, planView, composeBubble, composeModeLabel, composeModeWire, composeSkipsBusyQueue, effectiveComposeMode, dismissPlan, focusPlan, nextComposeMode, normalizeComposeMode, notePlans, offeredComposeModes, panelComposeModes, planBodyLead, savedSuborbMode, suborbModeWire, planChipText, planDemoMarkdown, planFileCaughtUp, planForPanel, plansIn, rememberPlan } from "./plan.js";
+import { planRefFor, historyPlanRecord, livePlanRecord, latestPlanPath, planView, applyLivePlanCarry, livePlanCarry, plantLivePlan, turnBotForPlan, composeBubble, composeModeLabel, composeModeWire, composeSkipsBusyQueue, effectiveComposeMode, dismissPlan, focusPlan, nextComposeMode, normalizeComposeMode, notePlans, offeredComposeModes, panelComposeModes, planBodyLead, savedSuborbMode, suborbModeWire, planChipText, planDemoMarkdown, planFileCaughtUp, planForPanel, plansIn, rememberPlan } from "./plan.js";
 import {
   SUBORB_FADE_MS,
   emptySuborbModel,
@@ -5270,7 +5270,11 @@ function openPlanRef(id, message) {
 
 async function loadLivePlan(id, thread, ref, history) {
   const path = latestPlanPath(thread.messages, ref.base);
-  if (!path || !inTauri() || state.mode !== "hermes") return;
+  if (!path) {
+    debugLog("plan-read-skip", `bot=${id} reason=no-path`);
+    return;
+  }
+  if (!inTauri() || state.mode !== "hermes") return;
   try {
     const { invoke } = await import("@tauri-apps/api/core");
     const text = await invoke("read_plan_file", { profile: gatewayProfile(id), path });
@@ -7517,10 +7521,29 @@ function settleFinishedBubble(id, finished) {
   if (node && !messages.some((message) => message.live)) node.remove();
 }
 
+function plantToolPlan(id, payload) {
+  const carry = livePlanCarry(payload);
+  if (!carry) return false;
+  const thread = threadFor(id);
+  const planted = plantLivePlan(runMessages(id), carry, thread.pendingPlanCarry || null);
+  thread.pendingPlanCarry = planted.pending;
+  return planted.attached;
+}
+
+function releasePendingPlan(id, message) {
+  const thread = threadFor(id);
+  const pending = thread?.pendingPlanCarry;
+  if (!pending) return;
+  const target = message || turnBotForPlan(runMessages(id));
+  if (target) applyLivePlanCarry(target, pending);
+  thread.pendingPlanCarry = null;
+}
+
 /** Flush, close the open bot bubble, then detect a plan before the interrupting row. */
 function endLiveTurn(id) {
   painterFor(id).flush();
   const finished = finishLiveBubble(runMessages(id));
+  if (finished) releasePendingPlan(id, finished);
   settleFinishedBubble(id, finished);
   return finished;
 }
@@ -7530,8 +7553,10 @@ function ensureLiveBubble(id) {
   const turn = continueLiveTurn(messages);
   const live = turn.message;
   rememberRunOn(threadFor(id), live);
-  if (turn.finished) settleFinishedBubble(id, turn.finished);
-  else if (turn.created && runIsOnScreen(id)) {
+  if (turn.finished) {
+    releasePendingPlan(id, turn.finished);
+    settleFinishedBubble(id, turn.finished);
+  } else if (turn.created && runIsOnScreen(id)) {
     chatOf(id)?.querySelectorAll("[data-live]").forEach((node) => node.remove());
   }
   if (turn.created) {
@@ -7968,7 +7993,7 @@ function armWholeReplyCatchUp(id) {
   }, WHOLE_REPLY_CATCH_UP_MS);
 }
 
-/** Live tool events lack write_file arguments. Reread history when the turn ends. */
+/** Reread history when the turn ends still missing the plan body (R-PL-01). */
 function armPlanFileCatchUp(id) {
   schedulePlanFileCatchUp({
     id,
@@ -8293,11 +8318,13 @@ function noteTool(id, payload) {
   }
   const last = messages[messages.length - 1];
   if (!last || last.role !== "tool-run") endLiveTurn(id);
+  const planted = plantToolPlan(id, payload);
   const { created, run } = absorbToolEvent(messages, {
     phase,
     name: payload.name,
     preview: payload.preview,
   }, { detail: !!state.showToolDetail });
+  if (planted && runIsOnScreen(id) && panelFor(id)) paintPlan(id);
   if (!runIsOnScreen(id) || messages !== thread.messages || !run) return;
   const shell = shellFor(id);
   if (shell && (deferShellWork(shell) || presentationBusy())) {
@@ -8530,6 +8557,7 @@ function handleHermes(payload) {
     if (live) {
       live.live = false;
       if (textIsExecuteCodeBlocked(live.text)) live.text = EXECUTE_CODE_BLOCKED_LINE;
+      releasePendingPlan(id, live);
       settleFinishedBubble(id, live);
     }
     dedupeShownReply(runMessages(id));
@@ -8564,6 +8592,7 @@ function handleHermes(payload) {
       if (!payload.run_id || payload.run_id === thread.runId) thread.runId = "";
       thread.queued = false;
       thread.watchReply = false;
+      releasePendingPlan(id);
       void catchUpSession(id, { append: true, stopped: true });
       return;
     }
@@ -8609,6 +8638,7 @@ function handleHermes(payload) {
     // F5: a Bot Chat door turn may end with no live text at all. Read the
     // transcript once so the reply shows instead of an empty finished turn.
     if (payload.outcome === "completed" && !String(live?.text || "").trim()) armWholeReplyCatchUp(id);
+    releasePendingPlan(id);
     if (payload.outcome === "completed") armPlanFileCatchUp(id);
     if (payload.outcome === "completed") {
       thread.queued = false;
