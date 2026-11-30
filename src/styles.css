@@ -964,11 +964,10 @@ html, body {
   overflow: auto;
   border: 1px solid var(--nous-blue);
   border-radius: var(--r-panel);
-  /* R-PL-11: opaque paper. .92 lets the desktop composite through the glyphs. */
   background:
     linear-gradient(rgb(0 0 242 / .025) 1px, transparent 1px) 0 0 / var(--grid-size) var(--grid-size),
     linear-gradient(90deg, rgb(0 0 242 / .025) 1px, transparent 1px) 0 0 / var(--grid-size) var(--grid-size),
-    #f8f8fc;
+    rgba(248, 248, 252, .92);
   color: #14142b;
   box-shadow: 0 0 0 1px rgba(0, 0, 242, .45), 0 6px 24px rgba(0, 0, 242, .12);
 }
@@ -1267,7 +1266,7 @@ html, body {
   background:
     linear-gradient(rgb(0 0 242 / .025) 1px, transparent 1px) 0 0 / var(--grid-size) var(--grid-size),
     linear-gradient(90deg, rgb(0 0 242 / .025) 1px, transparent 1px) 0 0 / var(--grid-size) var(--grid-size),
-    #f8f8fc;
+    rgba(248, 248, 252, .92);
 }
 
 .morph[data-plan-side="left"] .plan-window.is-seam-grow > .plan-fit {
@@ -3880,7 +3879,7 @@ html[data-pass="1"] .plan-hit-host * {
   background:
     linear-gradient(rgb(0 0 242 / .025) 1px, transparent 1px) 0 0 / var(--grid-size) var(--grid-size),
     linear-gradient(90deg, rgb(0 0 242 / .025) 1px, transparent 1px) 0 0 / var(--grid-size) var(--grid-size),
-    #f8f8fc;
+    rgba(248, 248, 252, .92);
 }
 
 .plan-hit-host[data-plan-side="left"] > .plan-window,
