@@ -2,12 +2,18 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import {
+  ARC_STEP_DEG,
+  ARC_STEP_GAP_MS,
   THINKING_WATCHDOG_MS,
   TOAST_MAX,
-  ACTIVITY_TICK_MS,
-  activityTickWanted,
   activityTicks,
+  arcClassNames,
+  arcFadeDelay,
+  arcPaint,
+  arcPhase,
+  beginQuietArc,
   emptyActivity,
+  noteArcEvent,
   pushToast,
   reduceActivity,
   formatToastClock,
@@ -76,57 +82,105 @@ test("thinking follows send, tools, tokens, and terminal events", () => {
   assert.equal(orbMotion(emptyActivity(), "error"), "idle");
 });
 
-test("a real activity event ticks once; quiet-busy and a stall are the same state", () => {
-  assert.equal(ACTIVITY_TICK_MS, 420);
+test("the arc steps forward at most once a second and never backwards", () => {
   for (const type of ["send", "run.started", "tool", "tool.progress", "delta"]) {
     assert.equal(activityTicks({ type }), true, type);
   }
   for (const type of ["watchdog", "completed", "failed", "cancelled", "status", ""]) {
     assert.equal(activityTicks({ type }), false, type);
   }
-  assert.equal(activityTicks({ type: "status", state: "busy" }), false);
-  assert.equal(activityTicks({ type: "tool.progress", name: "_thinking", text: "_thinking" }), true);
+  assert.equal(statusAfterWatchdog("思考中…"), "等候中");
+  assert.equal(statusAfterWatchdog("卡住"), "卡住");
+  assert.doesNotMatch(statusAfterWatchdog("思考中…"), /卡住/);
 
-  const live = reduceActivity(emptyActivity(), { type: "tool.progress", text: "讀檔" }, 0).state;
-  assert.equal(orbMotion(live, "busy"), "spin");
-  assert.equal(activityTickWanted({ type: "tool.progress" }, live, "busy"), true);
-  assert.equal(activityTickWanted({ type: "delta" }, reduceActivity(live, { type: "delta" }, 10).state, "busy"), true);
+  let hand = noteArcEvent(null, 0);
+  assert.equal(hand.deg, ARC_STEP_DEG);
+  assert.equal(hand.stepped, true);
+  for (const at of [100, 200, 500, ARC_STEP_GAP_MS - 1]) {
+    const next = noteArcEvent(hand, at);
+    assert.equal(next.deg, hand.deg);
+    assert.equal(next.stepped, false);
+    assert.equal(next.since, at);
+    hand = next;
+  }
+  const again = noteArcEvent(hand, ARC_STEP_GAP_MS);
+  assert.equal(again.deg, ARC_STEP_DEG * 2);
+  assert.ok(again.deg > hand.deg);
+  let cursor = again;
+  for (let i = 2; i < 12; i += 1) {
+    cursor = noteArcEvent(cursor, i * ARC_STEP_GAP_MS);
+    assert.equal(cursor.deg, (i + 1) * ARC_STEP_DEG);
+    assert.ok(cursor.deg > cursor.deg - ARC_STEP_DEG);
+  }
 
-  const quiet = reduceActivity(live, { type: "watchdog" }, THINKING_WATCHDOG_MS).state;
-  assert.equal(orbMotion(quiet, "busy"), "wait");
-  assert.equal(activityTickWanted({ type: "watchdog" }, quiet, "busy"), false);
-  // Still busy and no new event: a quiet tool and a stall look the same.
-  // A later tool event may tick once, but it does not invent a stall signal.
-  assert.equal(orbMotion(emptyActivity(), "busy"), "wait");
-  assert.equal(orbMotion(quiet, "busy"), orbMotion(emptyActivity(), "busy"));
-  const nudged = reduceActivity(quiet, { type: "tool" }, THINKING_WATCHDOG_MS + 1);
-  assert.equal(orbMotion(nudged.state, "busy"), "wait");
-  assert.equal(activityTickWanted({ type: "tool" }, nudged.state, "busy"), true);
-  assert.equal(activityTickWanted({ type: "tool" }, emptyActivity(), "idle"), false);
-  assert.equal(activityTickWanted({ type: "completed" }, emptyActivity(), "idle"), false);
+  const parked = { deg: 180, lastStep: 0, since: 0 };
+  assert.equal(arcPhase(THINKING_WATCHDOG_MS), "wait");
+  const resumed = noteArcEvent(parked, THINKING_WATCHDOG_MS);
+  assert.equal(resumed.deg, ARC_STEP_DEG);
+  assert.equal(resumed.since, THINKING_WATCHDOG_MS);
+
+  const quiet = beginQuietArc(null, 5);
+  assert.equal(quiet.deg, 0);
+  assert.equal(beginQuietArc(quiet, 50_000), quiet);
+  assert.equal(noteArcEvent(quiet, 5).deg, ARC_STEP_DEG);
 });
 
-test("the orb tick is one-shot and waiting does not spin", () => {
+test("quiet fade is class steps, and grey is not a stall signal", () => {
+  assert.equal(arcPhase(0), "live");
+  assert.equal(arcPhase(29_999), "live");
+  assert.equal(arcPhase(30_000), "fade30");
+  assert.equal(arcPhase(60_000), "fade60");
+  assert.equal(arcPhase(90_000), "wait");
+  assert.equal(arcFadeDelay(0), 30_000);
+  assert.equal(arcFadeDelay(30_000), 30_000);
+  assert.equal(arcFadeDelay(60_000), 30_000);
+  assert.equal(arcFadeDelay(90_000), null);
+  const hand = { deg: 90, lastStep: 0, since: 0 };
+  assert.deepEqual(arcClassNames(hand, 0), []);
+  assert.deepEqual(arcClassNames(hand, 30_000), ["is-arc-30"]);
+  assert.deepEqual(arcClassNames(hand, 60_000), ["is-arc-60"]);
+  assert.deepEqual(arcClassNames(hand, 90_000), ["is-arc-wait"]);
+  const live = arcPaint(hand, 0);
+  const faded = arcPaint(hand, 60_000);
+  const grey = arcPaint(hand, 90_000);
+  assert.equal(live.opacity, 1);
+  assert.equal(live.sweep, 90);
+  assert.equal(live.turn, 90);
+  assert.equal(live.color, null);
+  assert.equal(arcPaint(hand, 30_000).opacity, 0.7);
+  assert.equal(faded.opacity, 0.5);
+  assert.equal(faded.turn, 90);
+  assert.deepEqual(grey, {
+    phase: "wait", turn: 0, sweep: 24, origin: -12, color: "#616191", opacity: 0.8,
+  });
+  assert.equal(arcPaint(hand, 90_000, { suborb: true }).sweep, 45);
+  assert.equal(arcPaint(hand, 90_000, { suborb: true }).origin, -22.5);
+  const stall = arcPaint({ deg: 0, lastStep: null, since: 0 }, 90_000);
+  assert.equal(stall.color, grey.color);
+  assert.equal(stall.phase, "wait");
+
   const css = readFileSync(new URL("./styles.css", import.meta.url), "utf8");
   const main = readFileSync(new URL("./main.js", import.meta.url), "utf8");
-  assert.match(main, /activityTickWanted\(event,/);
-  assert.match(main, /pulseActivityTick\(/);
-  assert.match(main, /is-activity-tick/);
-  assert.match(css, new RegExp(`animation:\\s*orb-activity-tick ${ACTIVITY_TICK_MS}ms linear 1`));
-  assert.doesNotMatch(css, /orb-activity-tick[^;}]*infinite/);
-  const orbThink = css.match(/\.bot-btn\.is-thinking \.spinner \{[^}]*\}/s)?.[0] || "";
-  assert.match(orbThink, /animation:\s*none/);
-  assert.doesNotMatch(orbThink, /infinite/);
-  assert.match(css, /\.bot-btn\.is-waiting \.spinner \{[^}]*animation:\s*none/s);
+  assert.match(main, /noteArcEvent\(/);
+  assert.match(main, /syncSuborbArc\(/);
+  assert.doesNotMatch(main, /pulseActivityTick|is-activity-tick/);
+  const arcFns = main.slice(main.indexOf("function releaseArc"), main.indexOf("function armWatchdog"));
+  assert.doesNotMatch(arcFns, /offsetWidth/);
+  assert.match(arcFns, /noteArcEvent/);
+  assert.match(css, /transition:\s*transform 240ms cubic-bezier\(\.2,\.8,\.2,1\)/);
+  assert.match(css, /--arc-sweep:\s*24deg/);
+  assert.match(css, /--arc-sweep:\s*45deg/);
+  assert.match(css, /--arc-color:\s*#616191/);
+  assert.match(css, /--arc-opacity:\s*\.7/);
+  assert.match(css, /--arc-opacity:\s*\.5/);
+  assert.match(css, /--arc-opacity:\s*\.8/);
+  assert.match(css, /conic-gradient\(from var\(--arc-origin/);
+  assert.doesNotMatch(css, /orb-activity-tick/);
   assert.match(css, /\.bot-btn \.spinner \{[^}]*pointer-events:\s*none/s);
-  const subRunning = css.match(/\.suborb-disc\.is-running::after \{[^}]*\}/s)?.[0] || "";
-  assert.match(subRunning, /animation:\s*none/);
-  assert.match(subRunning, /pointer-events:\s*none/);
-  assert.doesNotMatch(subRunning, /infinite/);
-  assert.match(css, /\.suborb-disc\.is-running\.is-waiting::after \{[^}]*animation:\s*none/s);
+  assert.match(css, /\.suborb-disc\.is-running::after,[\s\S]*?pointer-events:\s*none/);
   const reduced = css.slice(css.indexOf("@media (prefers-reduced-motion: reduce)"));
-  assert.match(reduced, /\.bot-btn\.is-activity-tick \.spinner \{[^}]*animation:\s*none/s);
-  assert.match(reduced, /\.suborb-disc\.is-activity-tick::after,[\s\S]*?\{[^}]*animation:\s*none/);
+  assert.match(reduced, /\.bot-btn\.is-thinking \.spinner,[\s\S]*?transition:\s*none !important/);
+  assert.match(reduced, /--arc-opacity/);
 });
 
 test("toast clock is 24-hour HH:MM", () => {
