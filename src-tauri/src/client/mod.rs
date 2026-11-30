@@ -367,7 +367,8 @@ impl HermesClient {
 
     /// R-PL-10: the text of one plan file, `GET /api/fs/read-text?path=` (read only).
     /// Only an absolute `.hermes/plans/*.md` path is asked for. A truncated or binary
-    /// answer is a failure. The body is never logged.
+    /// answer is a failure. The body is never logged. `profile` stays off the query:
+    /// the path is already absolute on this server, and history's read uses the same URL.
     pub async fn read_plan_text(&self, path: &str) -> Result<String, HermesError> {
         if !hermes::is_readable_plan_path(path) {
             return Err(HermesError::Protocol("唔係計劃檔路徑".into()));

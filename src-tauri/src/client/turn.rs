@@ -215,10 +215,17 @@ impl TurnMapper {
                     let context = text(payload, "context");
                     if context.is_empty() { text(payload, "preview") } else { context }
                 };
+                let name = text(payload, "name");
+                // R-PL-10: keep the plan path and body. Other tools stay name + preview.
+                let carry = crate::hermes::tool_plan_carry(&name, payload, phase == "completed");
                 Step::Emit(vec![TurnEvent::Tool {
                     phase: phase.into(),
-                    name: text(payload, "name"),
+                    name,
                     preview,
+                    tool_id: carry.tool_id,
+                    plan: carry.plan,
+                    plan_refs: carry.plan_refs,
+                    plan_patch: carry.plan_patch,
                 }])
             }
             event::MESSAGE_COMPLETE => {
@@ -353,6 +360,99 @@ mod tests {
         assert!(matches!(m.on_event("tool.complete", "ab12", &json!({"name": "terminal", "result": {"error": "BLOCKED"}})),
             Step::Emit(ref v) if matches!(&v[0], TurnEvent::Tool { phase, .. } if phase == "failed")));
         assert!(matches!(m.on_event("message.complete", "ab12", &json!({"text": "hi"})), Step::Done { failed: None, .. }));
+    }
+
+    #[test]
+    fn a_mid_run_plan_write_keeps_the_absolute_path_and_body() {
+        let path = r"C:\Users\freez\Desktop\MetaTrader Workbench\.hermes\plans\2026-12-01_011100-mt4-mt5-backtest.md";
+        let content = "# MT4 / MT5 backtest\n\n**Goal:** 跑返個閘。\n";
+        let mut m = mapper("streaming");
+        let started = m.on_event("tool.start", "ab12", &json!({
+            "tool_id": "call_w",
+            "name": "write_file",
+            "context": "plans/backtest.md",
+            "args": {"path": path, "content": content}
+        }));
+        match started {
+            Step::Emit(ref v) => match &v[0] {
+                TurnEvent::Tool { phase, tool_id, plan, plan_refs, plan_patch, .. } => {
+                    assert_eq!(phase, "started");
+                    assert_eq!(tool_id, "call_w");
+                    let file = plan.as_ref().expect("write body");
+                    assert_eq!(file.path, path);
+                    assert_eq!(file.content, content);
+                    assert_eq!(plan_refs.as_slice(), &[path.to_string()]);
+                    assert!(plan_patch.is_none(), "a patch is kept only after it completes");
+                }
+                other => panic!("expected tool, got {other:?}"),
+            },
+            other => panic!("expected emit, got {other:?}"),
+        }
+        let finished = m.on_event("tool.complete", "ab12", &json!({
+            "tool_id": "call_w",
+            "name": "write_file",
+            "args": {"path": path, "content": content},
+            "result": {"bytes_written": content.len()}
+        }));
+        assert!(matches!(finished, Step::Emit(ref v) if matches!(&v[0], TurnEvent::Tool { phase, plan: Some(file), .. } if phase == "completed" && file.path == path && file.content == content)));
+
+        let other = m.on_event("tool.complete", "ab12", &json!({
+            "tool_id": "call_t",
+            "name": "terminal",
+            "context": "ls",
+            "args": {"command": "ls"}
+        }));
+        match other {
+            Step::Emit(ref v) => match &v[0] {
+                TurnEvent::Tool { name, tool_id, plan, plan_refs, plan_patch, .. } => {
+                    assert_eq!(name, "terminal");
+                    assert_eq!(tool_id, "call_t");
+                    assert!(plan.is_none() && plan_refs.is_empty() && plan_patch.is_none());
+                }
+                other => panic!("expected tool, got {other:?}"),
+            },
+            other => panic!("expected emit, got {other:?}"),
+        }
+
+        let failed = m.on_event("tool.complete", "ab12", &json!({
+            "tool_id": "call_p",
+            "name": "patch",
+            "args": {"path": path, "old_string": "閘", "new_string": "gate"},
+            "result": {"success": false, "error": "no match"}
+        }));
+        match failed {
+            Step::Emit(ref v) => match &v[0] {
+                TurnEvent::Tool { phase, plan_refs, plan_patch, plan, .. } => {
+                    assert_eq!(phase, "failed");
+                    assert!(plan.is_none());
+                    assert_eq!(plan_refs.as_slice(), &[path.to_string()]);
+                    assert!(plan_patch.is_none(), "a failed patch must not be applied");
+                }
+                other => panic!("expected tool, got {other:?}"),
+            },
+            other => panic!("expected emit, got {other:?}"),
+        }
+
+        let patched = m.on_event("tool.complete", "ab12", &json!({
+            "tool_id": "call_ok",
+            "name": "patch",
+            "args": {"path": path, "old_string": "閘", "new_string": "gate"},
+            "result": {"success": true}
+        }));
+        match patched {
+            Step::Emit(ref v) => match &v[0] {
+                TurnEvent::Tool { plan_patch: Some(patch), plan_refs, plan, .. } => {
+                    assert!(plan.is_none());
+                    assert_eq!(patch.id, "call_ok");
+                    assert_eq!(patch.path, path);
+                    assert_eq!(patch.old, "閘");
+                    assert_eq!(patch.new, "gate");
+                    assert_eq!(plan_refs.as_slice(), &[path.to_string()]);
+                }
+                other => panic!("expected patch, got {other:?}"),
+            },
+            other => panic!("expected emit, got {other:?}"),
+        }
     }
 
     #[test]

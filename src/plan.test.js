@@ -576,7 +576,7 @@ test("R-SO-09 Rust: set_suborb_mode is registered, allowed, and save_settings ke
   assert.match(caps, /"allow-set-suborb-mode"/);
 });
 
-import { applyPlanPatch, historyPlanRecord, isReadablePlanPath, latestPlanPath, livePlanRecord, planRefFor, planRefBase, reconstructPlan } from "./plan.js";
+import { applyLivePlanCarry, applyPlanPatch, historyPlanRecord, isReadablePlanPath, latestPlanPath, livePlanCarry, livePlanRecord, planRefFor, planRefBase, plantLivePlan, reconstructPlan, turnBotForPlan } from "./plan.js";
 
 const WIN_PLAN = String.raw`C:\Users\freez\Desktop\MetaTrader Workbench\.hermes\plans\2026-11-20_282713-compile-spec-reconcile.md`;
 
@@ -647,6 +647,70 @@ test("R-PL-10 source order: live read, else rebuild with labels, else the notice
   const none = historyPlanRecord([{ role: "bot", text: `看 ${WIN_PLAN}` }], ref);
   assert.match(none.markdown, /計劃檔內容唔在對話紀錄裡面。/);
   assert.equal(none.note, "");
+});
+
+test("R-PL-10 a mid-run write_file fills 睇計劃 before history, and a missing path is logged", () => {
+  const path = String.raw`C:\Users\freez\Desktop\MetaTrader Workbench\.hermes\plans\2026-12-01_011100-mt4-mt5-backtest.md`;
+  const content = "# MT4 / MT5 backtest\n\n**Goal:** 跑返個閘。\n";
+  const event = {
+    phase: "completed",
+    name: "write_file",
+    tool_id: "call_w",
+    preview: "plans/backtest.md",
+    plan: { path, content },
+    plan_refs: [path],
+  };
+  const carry = livePlanCarry(event);
+  const mentioned = [
+    { role: "user", text: "/plan backtest", command: "plan" },
+    { role: "bot", text: `寫好。 ${path}` },
+    { role: "clarify", question: "邊個？" },
+  ];
+  const ref = planRefFor(mentioned[1]);
+  assert.match(historyPlanRecord(mentioned, ref).markdown, /計劃檔內容唔在對話紀錄裡面/);
+  assert.equal(latestPlanPath(mentioned, ref.base), "");
+  const planted = plantLivePlan(mentioned, carry, null);
+  assert.equal(planted.attached, true);
+  assert.equal(planted.pending, null);
+  const shown = historyPlanRecord(mentioned, ref);
+  assert.equal(shown.markdown, content);
+  assert.equal(shown.note, "來源：對話紀錄");
+  assert.equal(latestPlanPath(mentioned, ref.base), path);
+  const patched = livePlanCarry({
+    phase: "completed",
+    name: "patch",
+    tool_id: "call_ok",
+    plan_refs: [path],
+    plan_patch: { id: "call_ok", path, old: "閘", new: "gate" },
+  });
+  plantLivePlan(mentioned, patched, null);
+  assert.equal(historyPlanRecord(mentioned, ref).markdown, "# MT4 / MT5 backtest\n\n**Goal:** 跑返個gate。\n");
+  plantLivePlan(mentioned, patched, null);
+  assert.equal(mentioned[1].plan_patches.length, 1, "the same tool id is not applied twice");
+
+  const waiting = [{ role: "user", text: "go" }, { role: "bot", text: "舊", plan: { path: "/w/.hermes/plans/other.md", content: "# old" } }, { role: "user", text: "再" }];
+  const stashed = plantLivePlan(waiting, carry, null);
+  assert.equal(stashed.attached, false, "a previous turn's bot does not take this write");
+  assert.equal(waiting[1].plan.content, "# old");
+  waiting.push({ role: "bot", text: `睇 ${path}`, live: true });
+  assert.equal(turnBotForPlan(waiting), null);
+  waiting[3].live = false;
+  applyLivePlanCarry(waiting[3], stashed.pending);
+  assert.equal(historyPlanRecord(waiting, planRefFor(waiting[3])).markdown, content);
+  assert.equal(latestPlanPath(waiting, planRefBase(path)), path);
+
+  assert.equal(livePlanCarry({ name: "terminal", tool_id: "t", plan: { path: "/tmp/notes.txt", content: "nope" }, plan_refs: ["/tmp/notes.txt"] }), null);
+  assert.equal(livePlanCarry({ name: "write_file", plan_patch: { path, old: "", new: "x" } }), null);
+
+  const main = readFileSync(new URL("./main.js", import.meta.url), "utf8");
+  const tool = main.slice(main.indexOf("function noteTool"), main.indexOf("function handleHermes"));
+  assert.ok(tool.indexOf("endLiveTurn(id)") < tool.indexOf("plantToolPlan(id, payload)"));
+  assert.ok(tool.indexOf("plantToolPlan(id, payload)") < tool.indexOf("absorbToolEvent"));
+  assert.match(main, /debugLog\("plan-read-skip", `bot=\$\{id\} reason=no-path`\)/);
+  assert.match(main, /function releasePendingPlan/);
+  const client = readFileSync(new URL("../src-tauri/src/client/mod.rs", import.meta.url), "utf8");
+  const read = client.slice(client.indexOf("pub async fn read_plan_text"), client.indexOf("pub async fn ensure_bot_chat"));
+  assert.doesNotMatch(read, /profile=/);
 });
 
 test("R-PL-10 the live path is the newest readable full path from tool calls", () => {
