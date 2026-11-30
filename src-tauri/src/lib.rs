@@ -5222,6 +5222,8 @@ mod tests {
         let win = &windows["app"]["windows"][0];
         assert_eq!(win["visible"], true);
         assert_eq!(win["maximized"], true);
+        assert_eq!(win["resizable"], false);
+        assert_eq!(window["resizable"], true);
         assert_eq!(win["decorations"], false);
         assert_eq!(win["transparent"], true);
         let src = include_str!("lib.rs");

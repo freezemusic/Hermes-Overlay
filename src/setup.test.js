@@ -64,6 +64,8 @@ test("tauri dev merges the dev identifier and build does not", () => {
   const windows = JSON.parse(readFileSync(new URL("../src-tauri/tauri.windows.conf.json", import.meta.url), "utf8"));
   assert.equal(windows.app.windows[0].visible, true);
   assert.equal(windows.app.windows[0].maximized, true);
+  assert.equal(windows.app.windows[0].resizable, false);
+  assert.equal(prod.app.windows[0].resizable, true);
   assert.equal(windows.app.windows[0].decorations, false);
   assert.equal(windows.app.windows[0].transparent, true);
   assert.equal(prod.bundle.category, "Utility");
