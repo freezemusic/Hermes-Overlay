@@ -1,8 +1,14 @@
-/** Thinking spinner, streaming cursor, and toast timing. No infinite idle motion. */
+/** Thinking arc, streaming cursor, and toast timing. No infinite idle motion.
+ *  The closed orb does not spin forever while thinking. A real activity
+ *  event plays one short tick. Quiet-busy (still busy, no new event) stays
+ *  still. A status that only says busy/running is not liveness. */
 
 export const THINKING_WATCHDOG_MS = 90_000;
+export const ACTIVITY_TICK_MS = 420;
 export const TOAST_MS = 5_000;
 export const TOAST_MAX = 3;
+
+const ACTIVITY_TICK_TYPES = new Set(["send", "run.started", "tool", "tool.progress", "delta"]);
 
 export function emptyActivity() {
   return { thinking: false, streaming: false, deadline: null };
@@ -14,9 +20,11 @@ export function emptyActivity() {
  * Names starting with "_" (and "reasoning") stay internal: spinner only.
  * assistant delta -> streaming (spinner off).
  * completed / failed / cancelled / watchdog clear both.
- * The orb spins only while thinking or streaming, so the watchdog
- * stops that ring. A run that is still busy then waits without motion.
- * Any live event resets the 90s deadline.
+ * The closed orb shows the arc while thinking or streaming and ticks only
+ * on a real activity event. The watchdog clears that arc. A run that is
+ * still busy then waits without motion. Any live event resets the 90s
+ * deadline. Busy/running with no new event is the same client state for a
+ * quiet tool and a stall — there is no third signal.
  */
 export function isInternalProgress(event) {
   const name = String(event?.name || "").trim();
@@ -34,13 +42,27 @@ export function statusAfterWatchdog(current) {
 }
 
 /**
- * Orb ring: spin while a run is producing events, static wait after the
- * watchdog, idle otherwise. Waiting must not start an infinite animation.
+ * Orb ring: arc up while a run is producing events (`spin` — shown, not an
+ * infinite animation), static wait after the watchdog, idle otherwise.
+ * Waiting must not start an infinite animation. `spin` here means the
+ * recently-live arc, not a continuous rotation.
  */
 export function orbMotion(activity, statusState = "idle") {
   if (activity?.thinking || activity?.streaming) return "spin";
   if (statusState === "busy") return "wait";
   return "idle";
+}
+
+/** True only for an activity event that just arrived. Not watchdog, not
+ *  a terminal event, and not a status/list row that still says running. */
+export function activityTicks(event) {
+  return ACTIVITY_TICK_TYPES.has(String(event?.type || ""));
+}
+
+/** One tick when a real event lands on an arc that is already up (thinking
+ *  or quiet-busy). Idle stays still — a tick must not draw a ring on it. */
+export function activityTickWanted(event, activity, statusState = "idle") {
+  return activityTicks(event) && orbMotion(activity, statusState) !== "idle";
 }
 
 export function reduceActivity(state, event, now = 0) {

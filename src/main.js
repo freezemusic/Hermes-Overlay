@@ -8,7 +8,7 @@ import { wheelScrollsChat } from "./wheel.js";
 import { installKeyGuard } from "./keyguard.js";
 import { installLinkGuard } from "./linkguard.js";
 import { attachPayload, attachRefusal, attachSendBlock, base64FromDataUrl, buildContextText, chipText, clipboardImageFiles, dragHasFiles, droppedFiles, makeAttachment, pastedImageName } from "./attach.js";
-import { formatToastClock, orbMotion, reduceActivity, statusAfterWatchdog, TOAST_MS } from "./activity.js";
+import { ACTIVITY_TICK_MS, activityTickWanted, formatToastClock, orbMotion, reduceActivity, statusAfterWatchdog, TOAST_MS } from "./activity.js";
 import { logQuietRefreshFailure, openHistory, schedulePlanFileCatchUp } from "./history-open.js";
 import { planRefFor, historyPlanRecord, livePlanRecord, latestPlanPath, planView, composeBubble, composeModeLabel, composeModeWire, composeSkipsBusyQueue, effectiveComposeMode, dismissPlan, focusPlan, nextComposeMode, normalizeComposeMode, notePlans, offeredComposeModes, panelComposeModes, planBodyLead, savedSuborbMode, suborbModeWire, planChipText, planDemoMarkdown, planFileCaughtUp, planForPanel, plansIn, rememberPlan } from "./plan.js";
 import {
@@ -4861,6 +4861,7 @@ function renderBots(tag = "renderBots") {
     const motion = orbMotion(thread.activity, thread.statusState);
     if (motion === "spin") classes.push("is-thinking");
     if (motion === "wait") classes.push("is-waiting");
+    if (motion !== "idle" && btn.classList.contains("is-activity-tick")) classes.push("is-activity-tick");
     if (thread.unread) classes.push("has-unread");
     const panelOpen = state.openIds.includes(bot.id) || shell.dataset.state === "panel";
     const approvalWait = thread.messages.some(approvalPending)
@@ -15640,10 +15641,25 @@ function noteActivity(id, event) {
   }
   if (step.unread) thread.unread = true;
   paintActivity(id);
+  if (activityTickWanted(event, thread.activity, thread.statusState)) {
+    pulseActivityTick(document.querySelector(`.bot-btn[data-bot-id="${cssEscape(id)}"]`));
+  }
   if (step.state.deadline) armWatchdog(id, step.state.deadline);
   else clearWatchdog(id);
   if (step.toast) showToast(id, step.toast);
   if (step.unread) pingOrb(id);
+}
+
+function pulseActivityTick(btn) {
+  if (!btn) return;
+  if (window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches) return;
+  btn.classList.remove("is-activity-tick");
+  void btn.offsetWidth;
+  btn.classList.add("is-activity-tick");
+  window.clearTimeout(btn._activityTickTimer);
+  btn._activityTickTimer = window.setTimeout(() => {
+    btn.classList.remove("is-activity-tick");
+  }, ACTIVITY_TICK_MS);
 }
 
 function armWatchdog(id, deadline) {

@@ -528,11 +528,23 @@ html, body {
   animation: spin 900ms linear infinite;
 }
 
+/* Closed orb: the 1px arc stays up while thinking, but it does not spin
+   forever. Motion is one tick when a real activity event arrives. */
+.bot-btn.is-thinking .spinner {
+  display: block;
+  animation: none;
+}
+
 /* Watchdog: the run is still busy, but the ring must not spin forever. */
 .bot-btn.is-waiting .spinner {
   display: block;
   animation: none;
   opacity: 0.85;
+}
+
+.bot-btn.is-activity-tick .spinner {
+  display: block;
+  animation: orb-activity-tick 420ms linear 1;
 }
 
 .bot-btn.is-thinking::before { opacity: 1; }
@@ -3906,6 +3918,11 @@ html[data-pass="1"] .plan-hit-host * {
 @keyframes msg-in { from { opacity: 0; transform: translateY(6px); } }
 @keyframes ping { from { transform: scale(1); opacity: 0.6; } to { transform: scale(2.2); opacity: 0; } }
 @keyframes spin { to { transform: rotate(360deg); } }
+@keyframes orb-activity-tick {
+  0% { transform: rotate(0deg); }
+  55% { transform: rotate(140deg); }
+  100% { transform: rotate(0deg); }
+}
 @keyframes blink { 50% { opacity: 0; } }
 @keyframes toast-in { from { opacity: 0; transform: translateX(var(--tx, 12px)); } }
 @keyframes toast-out { to { opacity: 0; } }
@@ -3950,6 +3967,9 @@ html[data-pass="1"] .plan-hit-host * {
   .bot-btn.orb--cron.is-running::after {
     animation: none;
     opacity: 0.6;
+  }
+  .bot-btn.is-activity-tick .spinner {
+    animation: none;
   }
   .center-panel.is-thinking .spinner,
   .is-thinking .bot-status .spinner {
@@ -4054,7 +4074,22 @@ html[data-pass="1"] .plan-hit-host * {
   border-radius: inherit;
   border: 1px solid transparent;
   border-top-color: rgb(var(--bot-rgb));
-  animation: spin 1.2s linear infinite;
+  animation: none;
+  pointer-events: none;
+}
+.suborb-disc.is-running.is-waiting::after {
+  animation: none;
+  opacity: 0.85;
+}
+.suborb-disc.is-running.is-activity-tick::after,
+.suborb-disc.is-activity-tick::after {
+  content: "";
+  position: absolute;
+  inset: -2px;
+  border-radius: inherit;
+  border: 1px solid transparent;
+  border-top-color: rgb(var(--bot-rgb));
+  animation: orb-activity-tick 420ms linear 1;
   pointer-events: none;
 }
 .suborb-disc.has-plan .unread-dot {
@@ -4170,7 +4205,9 @@ html.platform-linux .session-menu { padding-right: 22px; }
   color: #14142b;
 }
 @media (prefers-reduced-motion: reduce) {
-  .suborb-disc.is-running::after { animation: none; }
+  .suborb-disc.is-running::after,
+  .suborb-disc.is-activity-tick::after,
+  .suborb-disc.is-running.is-activity-tick::after { animation: none; }
 }
 
 /* R-LK-01 / R-LK-02: compact icon buttons with tooltips (R-NS-01 rule), 24px square. */
