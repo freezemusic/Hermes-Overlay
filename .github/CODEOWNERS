@@ -1,0 +1,48 @@
+# @freezemusic owns only the paths below. Last match wins.
+# A pull request that does not touch these paths can auto-merge once checks,
+# evidence, and the cooling-off delay pass. Everything else has no owner.
+
+# This file. Without an owner here, a pull request could delete the rules.
+/.github/CODEOWNERS @freezemusic
+
+# CI, release, evidence check, and auto-merge. Workflows run the code from
+# the pull request for `pull_request`, so the workflow files themselves are the gate.
+/.github/workflows/ @freezemusic
+
+# Scripts those gates execute. A pull request can change a script without
+# changing the workflow, and `actions/checkout` then runs the changed script.
+/scripts/check-pr-body.mjs @freezemusic
+/scripts/codeowners.mjs @freezemusic
+/scripts/pr-auto-merge.mjs @freezemusic
+/scripts/windows-clickthrough.ps1 @freezemusic
+/scripts/ci-fake-dashboard.mjs @freezemusic
+
+# Dependency manifests and lockfiles, plus the Rust toolchain pin.
+/package.json @freezemusic
+/package-lock.json @freezemusic
+/src-tauri/Cargo.toml @freezemusic
+/src-tauri/Cargo.lock @freezemusic
+/rust-toolchain.toml @freezemusic
+
+# Release, packaging, bundle identifier, CSP, and the dev-identifier switch.
+/vite.config.js @freezemusic
+/src-tauri/tauri.conf.json @freezemusic
+/src-tauri/tauri.dev.conf.json @freezemusic
+/src-tauri/tauri.windows.conf.json @freezemusic
+/src-tauri/build.rs @freezemusic
+/scripts/tauri.mjs @freezemusic
+
+# WebView permission boundary. A command in lib.rs is not callable from the
+# page unless these two trees allow it.
+/src-tauri/capabilities/ @freezemusic
+/src-tauri/permissions/ @freezemusic
+
+# Credentials (OS keyring) and the on-disk user config.
+/src-tauri/src/secrets.rs @freezemusic
+/src-tauri/src/config.rs @freezemusic
+
+# Hermes connection and protocol: the only network client, plus the parsers
+# it shares with the commands (R-AR-01, R-AR-02, R-CL-01).
+/src-tauri/src/client/ @freezemusic
+/src-tauri/src/hermes.rs @freezemusic
+/src-tauri/src/sse.rs @freezemusic
