@@ -1,0 +1,49 @@
+# Squash auto-merge for pull requests that do not touch a CODEOWNERS path.
+# pull_request_target and schedule run the workflow file from the default branch.
+# The checkout ref is that same branch, never the pull request head, so a
+# pull request cannot replace this decision. Manual settings: AGENTS.md
+# section「倉庫設定（要人手改）」.
+# Do not add the job name `auto-merge` as a required status check.
+
+name: Auto-merge
+
+on:
+  pull_request_target:
+    types: [opened, reopened, synchronize, ready_for_review, labeled, unlabeled, edited]
+  schedule:
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+  checks: read
+  statuses: read
+  issues: write
+
+concurrency:
+  group: auto-merge
+  cancel-in-progress: false
+
+jobs:
+  auto-merge:
+    name: auto-merge
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'pull_request_target' && github.event.pull_request.base.ref || github.ref_name }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Enable squash auto-merge when the gate passes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number || '' }}
+        run: node scripts/pr-auto-merge.mjs

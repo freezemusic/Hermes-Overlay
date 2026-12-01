@@ -53,8 +53,9 @@ Linux 相依套件與平台注意事項見 README〈開發〉。沒有圖形介�
 
 ## Pull request 期望
 
-- **對上條號**：說明裡列出受影響的 `R-xx`，以及你重新驗證過的項目。
-- **CI 必須全綠**：`npm test`、`cargo test`、Linux／Windows 打包檢查（見 `.github/workflows/ci.yml`）。
+- **對上條號**：說明裡的 **條文 / Requirements** 要寫受影響的 `R-xx`（例如 `R-CT-01`）或 SPEC 章節（例如 `SPEC §11`）。沒有產品條文就寫 `none` 並說明原因。
+- **證據**：**證據 / Evidence** 至少一項。測試寫出改前失敗、改後通過的測試檔名（或 `npm test`／`cargo test`）；改 UI 就附截圖或短片。只留 HTML 註解或空白範本，Evidence 的 `pr-body` 檢查會失敗。細節在 [AGENTS.md](AGENTS.md)。
+- **CI 必須全綠**：`npm test`、`cargo test`、Linux／Windows 打包檢查（見 `.github/workflows/ci.yml`），再加上 `pr-body`。
 - **不要**自行建立 git tag 或 GitHub Release（R-SY-05）；發佈由維護者決定。
 - 保持 PR 可審：小步提交、避免無關格式化大改。
 - 絕對不要在 issue／PR／log 貼上 API 金鑰、token、cookie、密碼。

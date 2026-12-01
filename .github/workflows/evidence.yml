@@ -1,0 +1,40 @@
+# Fails the pull request when the body has no requirement-ID section or no evidence section.
+# The body is read with `gh` so it is not interpolated into the shell.
+# Job name `pr-body` is the status check to require on main. Do not rename it
+# without updating PIPELINE_CHECKS in scripts/pr-auto-merge.mjs.
+
+name: Evidence
+
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened, ready_for_review]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: evidence-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  pr-body:
+    name: pr-body
+    runs-on: ubuntu-22.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Check requirement IDs and evidence
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          gh pr view "$PR_NUMBER" --repo "$REPO" --json body --jq '.body // ""' > "$RUNNER_TEMP/pr-body.md"
+          node scripts/check-pr-body.mjs "$RUNNER_TEMP/pr-body.md"
