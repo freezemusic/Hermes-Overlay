@@ -576,7 +576,7 @@ test("R-SO-09 Rust: set_suborb_mode is registered, allowed, and save_settings ke
   assert.match(caps, /"allow-set-suborb-mode"/);
 });
 
-import { applyLivePlanCarry, applyPlanPatch, historyPlanRecord, isReadablePlanPath, latestPlanPath, livePlanCarry, livePlanRecord, planRefFor, planRefBase, plantLivePlan, reconstructPlan, turnBotForPlan } from "./plan.js";
+import { applyLivePlanCarry, applyPlanPatch, beginLivePlanRead, historyPlanRecord, isReadablePlanPath, latestPlanPath, livePlanCarry, livePlanReadCurrent, livePlanRecord, planRefFor, planRefBase, plantLivePlan, reconstructPlan, storeLivePlan, syncOpenPlanPatches, turnBotForPlan } from "./plan.js";
 
 const WIN_PLAN = String.raw`C:\Users\freez\Desktop\MetaTrader Workbench\.hermes\plans\2026-11-20_282713-compile-spec-reconcile.md`;
 
@@ -730,6 +730,291 @@ test("R-PL-10 wiring: both chip painters use planRefFor and openPlanRef", () => 
   assert.match(main, /presented\.plan_patches = m\.plan_patches\.map/);
   assert.match(main, /invoke\("read_plan_file", \{ profile: gatewayProfile\(id\), path \}\)/);
   assert.match(main, /focus\.note \? `> \$\{focus\.note\}/);
+});
+
+test("HO-FEAT-001 an open plan shows a later patch of the same file and keeps one entry", () => {
+  const path = WIN_PLAN;
+  const original = "# Compile\n\nalpha beta\n";
+  const thread = loadedThread([{ role: "user", text: "hi" }, { role: "bot", text: "ok" }]);
+  thread.messages.push({ role: "user", text: "/plan", command: "plan" });
+  const bot = { role: "bot", text: "寫好", plan: { path, content: original } };
+  thread.messages.push(bot);
+  assert.equal(notePlans(thread), true);
+  const focus = planView(thread).focus;
+  assert.equal(planForPanel(thread).markdown, original);
+  const rows = {
+    tool: { role: "tool-run", text: "用咗 1 個工具 · write_file" },
+    clarify: { role: "clarify", promptId: "c1", question: "邊個？", status: "pending" },
+    approval: { role: "approval", requestId: "a1", command: "echo hi", status: "pending" },
+  };
+  thread.messages.push(rows.tool, rows.clarify, rows.approval);
+  const beforeRows = structuredClone(thread.messages.slice(-3));
+
+  const carry = livePlanCarry({
+    phase: "completed",
+    name: "patch",
+    tool_id: "call_p1",
+    plan_refs: [path],
+    plan_patch: { id: "call_p1", path, old: "alpha", new: "ALPHA" },
+  });
+  plantLivePlan(thread.messages, carry, null);
+  const patched = planForPanel(thread);
+  assert.equal(patched.markdown, "# Compile\n\nALPHA beta\n");
+  assert.equal(patched.key, focus);
+  assert.equal(planView(thread).focus, focus);
+  assert.equal(plansIn(thread.messages).length, 1);
+  assert.equal(thread.planViews.size, 1);
+
+  const again = livePlanCarry({
+    phase: "completed",
+    name: "patch",
+    tool_id: "call_p2",
+    plan_refs: [path],
+    plan_patch: { id: "call_p2", path, old: "beta", new: "BETA" },
+  });
+  plantLivePlan(thread.messages, again, null);
+  assert.equal(planForPanel(thread).markdown, "# Compile\n\nALPHA BETA\n");
+  assert.equal(planForPanel(thread).key, focus);
+  assert.equal(plansIn(thread.messages).length, 1);
+  plantLivePlan(thread.messages, again, null);
+  assert.equal(bot.plan_patches.length, 2);
+
+  thread.messages.push({ role: "user", text: "再改" });
+  thread.messages.push({ role: "bot", text: "改咗" });
+  const later = livePlanCarry({
+    phase: "completed",
+    name: "patch",
+    tool_id: "call_later",
+    plan_refs: [path],
+    plan_patch: { id: "call_later", path, old: "ALPHA", new: "ALPHA2" },
+  });
+  plantLivePlan(thread.messages, later, null);
+  assert.equal(notePlans(thread), false);
+  assert.equal(planForPanel(thread).markdown, "# Compile\n\nALPHA2 BETA\n");
+  assert.equal(planView(thread).focus, focus);
+  assert.deepEqual(thread.messages.slice(4, 7), beforeRows);
+
+  const other = String.raw`C:\w\.hermes\plans\other.md`;
+  const foreign = livePlanCarry({
+    phase: "completed",
+    name: "patch",
+    tool_id: "call_x",
+    plan_refs: [other],
+    plan_patch: { id: "call_x", path: other, old: "ALPHA2", new: "nope" },
+  });
+  plantLivePlan(thread.messages, foreign, null);
+  assert.equal(planForPanel(thread).markdown, "# Compile\n\nALPHA2 BETA\n");
+  assert.equal(planView(thread).focus, focus);
+});
+
+test("HO-FEAT-001 a stale 睇計劃 snapshot follows a later patch without a second entry", () => {
+  const path = WIN_PLAN;
+  const original = "# Compile\n\nalpha\n";
+  const thread = loadedThread([
+    { role: "user", text: "/plan", command: "plan" },
+    { role: "bot", text: "寫好", plan: { path, content: original } },
+  ]);
+  assert.equal(planForPanel(thread), null);
+  const ref = planRefFor({ role: "bot", text: path });
+  const snap = historyPlanRecord(thread.messages, ref);
+  thread.refPlans = new Map([[snap.key, snap]]);
+  focusPlan(thread, snap.key);
+  assert.equal(planForPanel(thread).markdown, original);
+  const carry = livePlanCarry({
+    phase: "completed",
+    name: "patch",
+    tool_id: "call_p",
+    plan_refs: [path],
+    plan_patch: { id: "call_p", path, old: "alpha", new: "ALPHA" },
+  });
+  plantLivePlan(thread.messages, carry, null);
+  const shown = planForPanel(thread);
+  assert.equal(shown.markdown, "# Compile\n\nALPHA\n");
+  assert.equal(shown.key, snap.key);
+  assert.equal(thread.refPlans.size, 1);
+  assert.equal([...thread.refPlans.keys()][0], snap.key);
+});
+
+test("HO-FEAT-001 a patch does not open a closed plan; write_file still does", () => {
+  const path = WIN_PLAN;
+  const thread = loadedThread([
+    { role: "user", text: "/plan", command: "plan" },
+    { role: "bot", text: "寫好", plan: { path, content: "# Compile\n\nalpha\n" } },
+  ]);
+  assert.equal(planView(thread).focus, "");
+  const carry = livePlanCarry({
+    phase: "completed",
+    name: "patch",
+    tool_id: "call_p",
+    plan_refs: [path],
+    plan_patch: { id: "call_p", path, old: "alpha", new: "ALPHA" },
+  });
+  plantLivePlan(thread.messages, carry, null);
+  assert.equal(notePlans(thread), false);
+  assert.equal(planForPanel(thread), null);
+  dismissPlan(thread);
+  assert.equal(planForPanel(thread), null);
+
+  thread.messages.push({ role: "user", text: "新" });
+  thread.messages.push(filed("新計劃已寫好。", "# 新計劃\n\n- b", ".hermes/plans/new.md"));
+  assert.equal(notePlans(thread), true);
+  assert.equal(planForPanel(thread).title, "新計劃");
+  assert.equal(planForPanel(thread).markdown, "# 新計劃\n\n- b");
+  assert.equal(plansIn(thread.messages).length, 2);
+  assert.equal(planView(thread).focus, plansIn(thread.messages)[1].key);
+});
+
+test("HO-FEAT-001 a patch still waiting for a bot row updates the open plan once", () => {
+  const path = WIN_PLAN;
+  const original = "# Compile\n\nalpha\n";
+  const thread = loadedThread([{ role: "user", text: "hi" }, { role: "bot", text: "ok" }]);
+  thread.messages.push({ role: "user", text: "/plan", command: "plan" });
+  thread.messages.push({ role: "bot", text: "寫好", plan: { path, content: original } });
+  assert.equal(notePlans(thread), true);
+  const focus = planView(thread).focus;
+  const carry = livePlanCarry({
+    phase: "completed",
+    name: "patch",
+    tool_id: "call_wait",
+    plan_refs: [path],
+    plan_patch: { id: "call_wait", path, old: "alpha", new: "ALPHA" },
+  });
+  const waiting = plantLivePlan([{ role: "user", text: "再" }], carry, null);
+  assert.equal(waiting.attached, false);
+  thread.pendingPlanCarry = waiting.pending;
+  assert.equal(planForPanel(thread).markdown, "# Compile\n\nALPHA\n");
+  assert.equal(planForPanel(thread).key, focus);
+  plantLivePlan(thread.messages, carry, null);
+  thread.pendingPlanCarry = waiting.pending;
+  const once = planForPanel(thread);
+  assert.equal(once.markdown, "# Compile\n\nALPHA\n");
+  assert.doesNotMatch(once.note || "", /部分修改未套用/);
+  assert.equal(planView(thread).focus, focus);
+});
+
+test("HO-FEAT-001 a fresh file read wins until a newer patch, and a stale read is dropped", () => {
+  const path = WIN_PLAN;
+  const base = planRefBase(path);
+  const thread = loadedThread([{ role: "user", text: "hi" }, { role: "bot", text: "ok" }]);
+  thread.messages.push({ role: "user", text: "/plan", command: "plan" });
+  thread.messages.push({ role: "bot", text: "寫好", plan: { path, content: "# Compile\n\nalpha\n" } });
+  assert.equal(notePlans(thread), true);
+  const focus = planView(thread).focus;
+  const first = livePlanCarry({
+    phase: "completed",
+    name: "patch",
+    tool_id: "call_p1",
+    plan_refs: [path],
+    plan_patch: { id: "call_p1", path, old: "alpha", new: "ALPHA" },
+  });
+  plantLivePlan(thread.messages, first, null);
+  const started = beginLivePlanRead(thread, base);
+  assert.equal(livePlanReadCurrent(thread, started.generation, base, started.seenPatches), true);
+  const otherKey = "ref:other-file";
+  thread.refPlans = new Map([[otherKey, { key: otherKey, markdown: "# Other", path: String.raw`C:\w\.hermes\plans\other.md` }]]);
+  const stored = storeLivePlan(thread, focus, path, "# Compile\n\nFROM DISK\n");
+  assert.equal(stored.key, focus);
+  assert.equal(thread.refPlans.size, 1);
+  assert.equal(thread.refPlans.has(focus), false);
+  assert.equal(planForPanel(thread).markdown, "# Compile\n\nFROM DISK\n");
+  assert.equal(planForPanel(thread).note, "來源：即時讀檔");
+  assert.equal(planForPanel(thread).key, focus);
+  const second = livePlanCarry({
+    phase: "completed",
+    name: "patch",
+    tool_id: "call_p2",
+    plan_refs: [path],
+    plan_patch: { id: "call_p2", path, old: "ALPHA", new: "ALPHA2" },
+  });
+  plantLivePlan(thread.messages, second, null);
+  assert.equal(livePlanReadCurrent(thread, started.generation, base, started.seenPatches), false);
+  assert.equal(planForPanel(thread).markdown, "# Compile\n\nALPHA2\n");
+  assert.equal(planForPanel(thread).key, focus);
+  assert.equal(thread.refPlans.size, 1);
+});
+
+test("HO-FEAT-001 sync rereads the open file only, under the same focus key", () => {
+  const path = WIN_PLAN;
+  const thread = loadedThread([{ role: "user", text: "hi" }, { role: "bot", text: "ok" }]);
+  thread.messages.push({ role: "user", text: "/plan", command: "plan" });
+  thread.messages.push({ role: "bot", text: "寫好", plan: { path, content: "# Compile\n\nalpha\n" } });
+  const carry = livePlanCarry({
+    phase: "completed",
+    name: "patch",
+    tool_id: "call_p",
+    plan_refs: [path],
+    plan_patch: { id: "call_p", path, old: "alpha", new: "ALPHA" },
+  });
+  assert.equal(syncOpenPlanPatches(thread, carry), null);
+  assert.equal(notePlans(thread), true);
+  plantLivePlan(thread.messages, carry, null);
+  const follow = syncOpenPlanPatches(thread, carry);
+  assert.equal(follow.reread, true);
+  assert.equal(follow.history.key, planView(thread).focus);
+  assert.equal(follow.ref.base, planRefBase(path));
+  const write = livePlanCarry({
+    name: "write_file",
+    tool_id: "call_w",
+    plan: { path, content: "# Compile\n\nalpha\n" },
+    plan_refs: [path],
+  });
+  assert.equal(syncOpenPlanPatches(thread, write), null);
+  assert.equal(planForPanel(thread).markdown, "# Compile\n\nALPHA\n");
+  const missed = livePlanCarry({
+    phase: "completed",
+    name: "patch",
+    tool_id: "call_miss",
+    plan_refs: [path],
+    plan_patch: { id: "call_miss", path, old: "missing", new: "x" },
+  });
+  plantLivePlan(thread.messages, missed, null);
+  const missedShown = planForPanel(thread);
+  assert.equal(missedShown.markdown, "# Compile\n\nALPHA\n");
+  assert.match(missedShown.note, /部分修改未套用/);
+  assert.equal(missedShown.key, planView(thread).focus);
+  dismissPlan(thread);
+  assert.equal(syncOpenPlanPatches(thread, carry), null);
+  assert.equal(planForPanel(thread), null);
+});
+
+test("HO-FEAT-001 a patch that does not match keeps the same entry and says so", () => {
+  const path = WIN_PLAN;
+  const thread = loadedThread([{ role: "user", text: "hi" }, { role: "bot", text: "ok" }]);
+  thread.messages.push({ role: "user", text: "/plan", command: "plan" });
+  thread.messages.push({ role: "bot", text: "寫好", plan: { path, content: "# Compile\n\nalpha\n" } });
+  assert.equal(notePlans(thread), true);
+  const focus = planView(thread).focus;
+  const missed = livePlanCarry({
+    phase: "completed",
+    name: "patch",
+    tool_id: "call_miss",
+    plan_refs: [path],
+    plan_patch: { id: "call_miss", path, old: "missing", new: "x" },
+  });
+  plantLivePlan(thread.messages, missed, null);
+  const shown = planForPanel(thread);
+  assert.equal(shown.markdown, "# Compile\n\nalpha\n");
+  assert.match(shown.note, /部分修改未套用/);
+  assert.equal(shown.key, focus);
+  assert.equal(plansIn(thread.messages).length, 1);
+});
+
+test("HO-FEAT-001 wiring: patch refresh stays behind tool collapse and off clarify and approval", () => {
+  const main = readFileSync(new URL("./main.js", import.meta.url), "utf8");
+  const note = main.slice(main.indexOf("function noteTool"), main.indexOf("function handleHermes"));
+  assert.ok(note.indexOf("absorbToolEvent") < note.indexOf("syncOpenPlanPatches"));
+  assert.ok(note.indexOf("plantToolPlan(id, payload)") < note.indexOf("syncOpenPlanPatches"));
+  assert.match(note, /messages === thread\.messages \? syncOpenPlanPatches\(thread, livePlanCarry\(payload\)\)/);
+  assert.match(note, /loadLivePlan\(id, thread, follow\.ref, follow\.history\)/);
+  const clarify = main.slice(main.indexOf('payload.type === "clarify.request"'), main.indexOf('payload.type === "clarify.settled"'));
+  assert.doesNotMatch(clarify, /syncOpenPlanPatches|planLive|loadLivePlan/);
+  const approval = main.slice(main.indexOf('payload.type === "approval.request"'), main.indexOf('payload.type === "approval.responded"'));
+  assert.doesNotMatch(approval, /syncOpenPlanPatches|planLive|loadLivePlan/);
+  const read = main.slice(main.indexOf("async function loadLivePlan"), main.indexOf("function syncChatInPlace"));
+  assert.match(read, /beginLivePlanRead\(thread, ref\.base\)/);
+  assert.match(read, /livePlanReadCurrent\(thread, read\.generation, ref\.base, read\.seenPatches\)/);
+  assert.match(read, /storeLivePlan\(thread, view\.focus, path, text\)/);
+  assert.match(main, /node\.querySelector\("\.plan-chip"\)\) return/);
 });
 
 test("R-PL-10 the live read is one GET of /api/fs/read-text and nothing is written", () => {
