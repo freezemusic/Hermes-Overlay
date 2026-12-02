@@ -700,10 +700,99 @@ export function rememberPlan(thread) {
   return thread.planCache;
 }
 
+function focusedFileBase(record, focusKey) {
+  const fromPath = planRefBase(record?.path);
+  if (fromPath) return fromPath;
+  const key = String(focusKey || "");
+  return key.startsWith("ref:") ? key.slice(4) : "";
+}
+
+function planPatchCount(messages, base) {
+  if (!base) return 0;
+  let count = 0;
+  for (const message of messages || []) {
+    for (const patch of message?.plan_patches || []) {
+      if (planRefBase(patch.path) === base) count += 1;
+    }
+  }
+  return count;
+}
+
+function patchIsPlanted(messages, patch) {
+  const id = String(patch?.id || "");
+  const base = planRefBase(patch?.path);
+  const old = String(patch?.old ?? "");
+  const neu = String(patch?.new ?? "");
+  for (const message of messages || []) {
+    for (const item of message?.plan_patches || []) {
+      if (id && String(item.id || "") === id) return true;
+      if (!id && planRefBase(item.path) === base && String(item.old ?? "") === old && String(item.new ?? "") === neu) return true;
+    }
+  }
+  return false;
+}
+
+function pendingPatches(thread, base) {
+  return (thread?.pendingPlanCarry?.plan_patches || []).filter((patch) => (
+    planRefBase(patch.path) === base && String(patch.old ?? "") && !patchIsPlanted(thread.messages, patch)
+  ));
+}
+
+function patchedRecord(markdown, path, key, patches) {
+  let text = String(markdown || "");
+  if (!text || text.includes(PLAN_NOTICE)) return null;
+  let applied = 0;
+  let failed = 0;
+  for (const patch of patches) {
+    const done = applyPlanPatch(text, patch);
+    text = done.text;
+    if (done.ok) applied += 1;
+    else failed += 1;
+  }
+  if (!applied && !failed) return null;
+  const record = planRecordFromFile(text, path);
+  const label = "來源：對話紀錄重組";
+  return { ...record, key, note: failed ? `${label} · 部分修改未套用` : label };
+}
+
+/** A live read is current only until another patch of that file is known. */
+function liveSnapshotCurrent(snapshot, thread, base) {
+  if (!snapshot || snapshot.note !== "來源：即時讀檔" || !Number.isInteger(snapshot.patchCount)) return false;
+  if (snapshot.patchCount !== planPatchCount(thread.messages, base)) return false;
+  return pendingPatches(thread, base).length === 0;
+}
+
+/**
+ * Same focus key, latest body (HO-FEAT-001). A later patch does not add an entry.
+ * A live read wins while its patch count still matches; otherwise the history
+ * rebuild (plus a patch still waiting on `pendingPlanCarry`) is the body.
+ */
+function overlayPlanRecord(thread, found, focusKey) {
+  if (!found) return null;
+  const base = focusedFileBase(found, focusKey);
+  if (!base) return found;
+  const pending = pendingPatches(thread, base);
+  const live = thread.planLive && thread.planLive.key === focusKey ? thread.planLive : null;
+  if (live && liveSnapshotCurrent(live, thread, base)) return { ...live, key: focusKey };
+  if (liveSnapshotCurrent(found, thread, base)) return found;
+  let next = found;
+  const rebuilt = historyPlanRecord(thread.messages, { base, path: found.path || live?.path || "" });
+  if (rebuilt && !String(rebuilt.markdown || "").includes(PLAN_NOTICE)) {
+    const failed = String(rebuilt.note || "").includes("部分修改未套用");
+    if (found.note === "來源：即時讀檔" || rebuilt.markdown !== found.markdown || failed) next = { ...rebuilt, key: focusKey };
+  }
+  if (pending.length) {
+    const patched = patchedRecord(next.markdown, next.path || found.path, focusKey, pending);
+    if (patched) next = patched;
+  }
+  return next;
+}
+
 /**
  * Plan to show for this open: the session's focused plan, unless dismissed.
  * Nothing opens by itself; notePlans or 「睇計劃」 sets the focus.
  * Before the session loads, only that same session's cached open plan can grow with the clip.
+ * An open file keeps this one key when a later patch changes the body (HO-FEAT-001).
  */
 export function planForPanel(thread) {
   if (!thread) return null;
@@ -711,12 +800,63 @@ export function planForPanel(thread) {
   if (!view || !view.focus || view.dismissed === view.focus) return null;
   const plans = plansIn(thread.messages || []);
   const focus = plans.find((item) => item.key === view.focus);
-  if (focus) return focus;
+  if (focus) return overlayPlanRecord(thread, focus, view.focus);
   const missing = thread.refPlans instanceof Map ? thread.refPlans.get(view.focus) : null;
-  if (missing) return missing;
+  if (missing) return overlayPlanRecord(thread, missing, view.focus);
   if (thread.loaded) return null;
   const cached = thread.planCache;
   if (!cached || cached.key !== view.focus) return null;
   if (String(cached.sessionId || "") !== String(thread.sessionId || "")) return null;
-  return cached;
+  return overlayPlanRecord(thread, cached, view.focus);
+}
+
+/**
+ * The open plan was patched. Does not open a closed window and does not move
+ * the focus. The caller repaints, then rereads the file into this same key.
+ */
+export function syncOpenPlanPatches(thread, carry) {
+  if (!thread || !carry) return null;
+  const view = peekPlanView(thread);
+  if (!view || !view.focus || view.dismissed === view.focus) return null;
+  const shown = planForPanel(thread);
+  if (!shown) return null;
+  const base = focusedFileBase(shown, view.focus);
+  if (!base) return null;
+  const patches = (carry.plan_patches || []).filter((patch) => planRefBase(patch.path) === base && String(patch.old ?? ""));
+  if (!patches.length) return null;
+  const history = historyPlanRecord(thread.messages, { base, path: shown.path || "" });
+  return {
+    changed: true,
+    reread: true,
+    ref: { base, path: shown.path || history?.path || "" },
+    history: { ...(history || shown), key: view.focus, path: shown.path || history?.path || "" },
+  };
+}
+
+/** Start one live read. A newer read or a newer patch drops this one. */
+export function beginLivePlanRead(thread, base) {
+  const generation = (thread.planReadGeneration || 0) + 1;
+  thread.planReadGeneration = generation;
+  return { generation, seenPatches: planPatchCount(thread.messages, base), base: String(base || "") };
+}
+
+export function livePlanReadCurrent(thread, generation, base, seenPatches) {
+  return !!thread && thread.planReadGeneration === generation && planPatchCount(thread.messages, base) === seenPatches;
+}
+
+/** Remember a live read under the focus key already on screen. One key, no second entry. */
+export function storeLivePlan(thread, focusKey, path, text) {
+  if (!thread || !focusKey) return null;
+  const body = String(text ?? "");
+  if (!body.trim()) return null;
+  const key = String(focusKey);
+  const base = planRefBase(path) || (key.startsWith("ref:") ? key.slice(4) : "");
+  const record = {
+    ...livePlanRecord({ path: String(path || ""), key }, body),
+    key,
+    patchCount: planPatchCount(thread.messages, base),
+  };
+  thread.planLive = record;
+  if (thread.refPlans instanceof Map && thread.refPlans.has(key)) thread.refPlans.set(key, record);
+  return record;
 }
