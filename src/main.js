@@ -6517,6 +6517,9 @@ function refreshBotChats() {
     const thread = threadFor(bot.id);
     if (visualQuiet(shell)) {
       paintSessionSelect(bot.id);
+      if (state.busy.has(bot.id) && !thread.stopping && !thread.cancelHold && !thread.watchReply) {
+        void recoverRunControls(bot.id);
+      }
       continue;
     }
     if (thread.stopping) {
@@ -6531,13 +6534,22 @@ function refreshBotChats() {
       void catchUpSession(bot.id);
       continue;
     }
-    if (state.busy.has(bot.id)) continue;
+    if (state.busy.has(bot.id)) {
+      void recoverRunControls(bot.id);
+      continue;
+    }
     if (thread.historyPromise) continue;
     if (!thread.loaded) {
       beginBotHistory(bot.id)?.catch((err) => {
         if (gatewayDown(String(err))) noteGatewayDown();
       });
     }
+  }
+  for (const id of state.busy) {
+    if (!isSuborbId(id)) continue;
+    const sub = threadFor(id);
+    if (sub.stopping || sub.cancelHold || sub.watchReply) continue;
+    void recoverRunControls(id);
   }
 }
 
@@ -8258,12 +8270,13 @@ async function recoverRunControls(id) {
     if (notice && sealUnmatchedNotices(runMessages(id)) && panelFor(id)) renderChat(id);
     return "gone";
   }
+  const checkedRun = String(thread.runId || "");
   const generation = (thread.recoverGeneration || 0) + 1;
   thread.recoverGeneration = generation;
   try {
     const { invoke } = await import("@tauri-apps/api/core");
     const snapshot = await invoke("load_run_controls", { profile: gatewayProfile(id), runId: thread.runId });
-    if (thread.recoverGeneration !== generation) return "unknown";
+    if (thread.recoverGeneration !== generation || String(thread.runId || "") !== checkedRun) return "unknown";
     const status = String(snapshot?.status || "");
     const dropMissing = status === "started" || status === "running" || status === "waiting_for_approval";
     const messages = runMessages(id);
@@ -8295,6 +8308,19 @@ async function recoverRunControls(id) {
     if (!asking && !approving && decision === "idle") {
       releaseIdleSuborb(id);
       reevalSuborbs();
+      // Main panel: releaseIdleSuborb only clears a sub-orb. A stuck keep_busy
+      // flag stays until this server answer says the session has no user turn.
+      if (!isSuborbId(id) && !thread.stopping && !thread.watchReply && !thread.cancelHold) {
+        noteActivity(id, { type: "completed", text: "" });
+        for (const message of runMessages(id)) {
+          if (message?.live && !message.side) message.live = false;
+        }
+        thread.runId = "";
+        thread.queuedRunId = "";
+        thread.queued = false;
+        clearRunSession(thread);
+        if (state.busy.has(id) || thread.statusState === "busy") setBotStatus(id, "閒置", "idle");
+      }
     }
     if (panelFor(id)) renderChat(id);
     if (approving || asking) pinChat(id);
