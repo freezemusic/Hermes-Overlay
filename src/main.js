@@ -10,7 +10,7 @@ import { installLinkGuard } from "./linkguard.js";
 import { attachPayload, attachRefusal, attachSendBlock, base64FromDataUrl, buildContextText, chipText, clipboardImageFiles, dragHasFiles, droppedFiles, makeAttachment, pastedImageName } from "./attach.js";
 import { formatToastClock, orbMotion, reduceActivity, statusAfterWatchdog, TOAST_MS } from "./activity.js";
 import { logQuietRefreshFailure, openHistory, schedulePlanFileCatchUp } from "./history-open.js";
-import { planRefFor, historyPlanRecord, livePlanRecord, latestPlanPath, planView, applyLivePlanCarry, livePlanCarry, plantLivePlan, turnBotForPlan, composeBubble, composeModeLabel, composeModeWire, composeSkipsBusyQueue, effectiveComposeMode, dismissPlan, focusPlan, nextComposeMode, normalizeComposeMode, notePlans, offeredComposeModes, panelComposeModes, planBodyLead, savedSuborbMode, suborbModeWire, planChipText, planDemoMarkdown, planFileCaughtUp, planForPanel, plansIn, rememberPlan } from "./plan.js";
+import { planRefFor, historyPlanRecord, latestPlanPath, planView, applyLivePlanCarry, livePlanCarry, plantLivePlan, turnBotForPlan, beginLivePlanRead, composeBubble, composeModeLabel, composeModeWire, composeSkipsBusyQueue, effectiveComposeMode, dismissPlan, focusPlan, livePlanReadCurrent, nextComposeMode, normalizeComposeMode, notePlans, offeredComposeModes, panelComposeModes, planBodyLead, savedSuborbMode, storeLivePlan, suborbModeWire, syncOpenPlanPatches, planChipText, planDemoMarkdown, planFileCaughtUp, planForPanel, plansIn, rememberPlan } from "./plan.js";
 import {
   SUBORB_FADE_MS,
   emptySuborbModel,
@@ -5275,13 +5275,15 @@ async function loadLivePlan(id, thread, ref, history) {
     return;
   }
   if (!inTauri() || state.mode !== "hermes") return;
+  const read = beginLivePlanRead(thread, ref.base);
   try {
     const { invoke } = await import("@tauri-apps/api/core");
     const text = await invoke("read_plan_file", { profile: gatewayProfile(id), path });
+    if (!livePlanReadCurrent(thread, read.generation, ref.base, read.seenPatches, read.coveredIds)) return;
     if (typeof text !== "string" || !text.trim()) return;
     const view = planView(thread);
     if (!view || view.focus !== history.key) return;
-    thread.refPlans.set(history.key, livePlanRecord({ ...history, path }, text));
+    storeLivePlan(thread, view.focus, path, text, read.coveredIds);
     paintPlan(id, { force: true });
   } catch (err) {
     debugLog("plan-read-fail", `bot=${id} ${String(err?.message || err).slice(0, 120)}`);
@@ -8324,7 +8326,12 @@ function noteTool(id, payload) {
     name: payload.name,
     preview: payload.preview,
   }, { detail: !!state.showToolDetail });
-  if (planted && runIsOnScreen(id) && panelFor(id)) paintPlan(id);
+  // HO-FEAT-001: a patch of the file already on screen refreshes that one entry.
+  const follow = messages === thread.messages ? syncOpenPlanPatches(thread, livePlanCarry(payload)) : null;
+  if ((planted || follow) && runIsOnScreen(id) && panelFor(id)) paintPlan(id);
+  if (follow?.reread && runIsOnScreen(id) && panelFor(id)) {
+    void loadLivePlan(id, thread, follow.ref, follow.history);
+  }
   if (!runIsOnScreen(id) || messages !== thread.messages || !run) return;
   const shell = shellFor(id);
   if (shell && (deferShellWork(shell) || presentationBusy())) {
