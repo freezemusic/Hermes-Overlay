@@ -5279,11 +5279,11 @@ async function loadLivePlan(id, thread, ref, history) {
   try {
     const { invoke } = await import("@tauri-apps/api/core");
     const text = await invoke("read_plan_file", { profile: gatewayProfile(id), path });
-    if (!livePlanReadCurrent(thread, read.generation, ref.base, read.seenPatches)) return;
+    if (!livePlanReadCurrent(thread, read.generation, ref.base, read.seenPatches, read.coveredIds)) return;
     if (typeof text !== "string" || !text.trim()) return;
     const view = planView(thread);
     if (!view || view.focus !== history.key) return;
-    storeLivePlan(thread, view.focus, path, text);
+    storeLivePlan(thread, view.focus, path, text, read.coveredIds);
     paintPlan(id, { force: true });
   } catch (err) {
     debugLog("plan-read-fail", `bot=${id} ${String(err?.message || err).slice(0, 120)}`);

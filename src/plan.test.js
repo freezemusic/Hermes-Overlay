@@ -999,6 +999,97 @@ test("HO-FEAT-001 a patch that does not match keeps the same entry and says so",
   assert.equal(plansIn(thread.messages).length, 1);
 });
 
+function openPlanThread(content) {
+  const path = WIN_PLAN;
+  const thread = loadedThread([{ role: "user", text: "hi" }, { role: "bot", text: "ok" }]);
+  thread.messages.push({ role: "user", text: "/plan", command: "plan" });
+  thread.messages.push({ role: "bot", text: "寫好", plan: { path, content } });
+  assert.equal(notePlans(thread), true);
+  return { thread, path, focus: planView(thread).focus };
+}
+
+test("HO-FEAT-001 a patch that is the first action of a turn shows the file when the read succeeds", () => {
+  const { thread, path, focus } = openPlanThread("# P\nalpha\n");
+  thread.messages.push({ role: "user", text: "再改" });
+  const carry = livePlanCarry({
+    tool_id: "call_first",
+    plan_refs: [path],
+    plan_patch: { id: "call_first", path, old: "alpha", new: "BETA" },
+  });
+  const waiting = plantLivePlan([{ role: "user", text: "再改" }], carry, null);
+  assert.equal(waiting.attached, false);
+  thread.pendingPlanCarry = waiting.pending;
+  const file = "# P\nBETA\n";
+  storeLivePlan(thread, focus, path, file);
+  const shown = planForPanel(thread);
+  assert.equal(shown.markdown, file);
+  assert.equal(shown.note, "來源：即時讀檔");
+  assert.equal(shown.key, focus);
+  assert.equal(plansIn(thread.messages).length, 1);
+  assert.equal(syncOpenPlanPatches(thread, carry)?.reread, true);
+});
+
+test("HO-FEAT-001 replace_all shows the file when the read succeeds", () => {
+  const { thread, path, focus } = openPlanThread("# P\nalpha\nalpha\n");
+  thread.messages.push({ role: "user", text: "全部換" });
+  const carry = livePlanCarry({
+    tool_id: "call_all",
+    plan_refs: [path],
+    plan_patch: { id: "call_all", path, old: "alpha", new: "BETA", replace_all: true },
+  });
+  const waiting = plantLivePlan([{ role: "user", text: "全部換" }], carry, null);
+  thread.pendingPlanCarry = waiting.pending;
+  const file = "# P\nBETA\nBETA\n";
+  storeLivePlan(thread, focus, path, file);
+  const shown = planForPanel(thread);
+  assert.equal(shown.markdown, file);
+  assert.equal(shown.note, "來源：即時讀檔");
+  assert.equal(shown.key, focus);
+  assert.equal(plansIn(thread.messages).length, 1);
+});
+
+test("HO-FEAT-001 a fuzzy-matched edit shows the file when the read succeeds", () => {
+  const { thread, path, focus } = openPlanThread("# P\nalpha\n");
+  thread.messages.push({ role: "user", text: "模糊" });
+  const carry = livePlanCarry({
+    tool_id: "call_fuzzy",
+    plan_refs: [path],
+    plan_patch: { id: "call_fuzzy", path, old: "alpha ", new: "BETA" },
+  });
+  const waiting = plantLivePlan([{ role: "user", text: "模糊" }], carry, null);
+  thread.pendingPlanCarry = waiting.pending;
+  const local = planForPanel(thread);
+  assert.match(local.note || "", /部分修改未套用/);
+  const file = "# P\nBETA\n";
+  storeLivePlan(thread, focus, path, file);
+  const shown = planForPanel(thread);
+  assert.equal(shown.markdown, file);
+  assert.equal(shown.note, "來源：即時讀檔");
+  assert.equal(shown.key, focus);
+  assert.doesNotMatch(shown.note, /部分修改未套用/);
+});
+
+test("HO-FEAT-001 a V4A patch that names the plan file rereads it and shows the file", () => {
+  const { thread, path, focus } = openPlanThread("# P\nalpha\n");
+  const other = "C:\\w\\src\\other.js";
+  const carry = livePlanCarry({
+    tool_id: "call_v4a",
+    plan_refs: [other, path],
+  });
+  const follow = syncOpenPlanPatches(thread, carry);
+  assert.equal(follow?.reread, true);
+  assert.equal(follow.ref.base, planRefBase(path));
+  assert.equal(follow.history.key, focus);
+  const file = "# P\nBETA\n";
+  storeLivePlan(thread, focus, path, file);
+  const shown = planForPanel(thread);
+  assert.equal(shown.markdown, file);
+  assert.equal(shown.note, "來源：即時讀檔");
+  assert.equal(shown.key, focus);
+  assert.equal(plansIn(thread.messages).length, 1);
+  assert.equal(planView(thread).focus, focus);
+});
+
 test("HO-FEAT-001 wiring: patch refresh stays behind tool collapse and off clarify and approval", () => {
   const main = readFileSync(new URL("./main.js", import.meta.url), "utf8");
   const note = main.slice(main.indexOf("function noteTool"), main.indexOf("function handleHermes"));
@@ -1012,8 +1103,8 @@ test("HO-FEAT-001 wiring: patch refresh stays behind tool collapse and off clari
   assert.doesNotMatch(approval, /syncOpenPlanPatches|planLive|loadLivePlan/);
   const read = main.slice(main.indexOf("async function loadLivePlan"), main.indexOf("function syncChatInPlace"));
   assert.match(read, /beginLivePlanRead\(thread, ref\.base\)/);
-  assert.match(read, /livePlanReadCurrent\(thread, read\.generation, ref\.base, read\.seenPatches\)/);
-  assert.match(read, /storeLivePlan\(thread, view\.focus, path, text\)/);
+  assert.match(read, /livePlanReadCurrent\(thread, read\.generation, ref\.base, read\.seenPatches, read\.coveredIds\)/);
+  assert.match(read, /storeLivePlan\(thread, view\.focus, path, text, read\.coveredIds\)/);
   assert.match(main, /node\.querySelector\("\.plan-chip"\)\) return/);
 });
 
