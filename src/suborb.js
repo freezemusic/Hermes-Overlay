@@ -518,6 +518,41 @@ function stampMoved(prev, next) {
   return prev.message_count !== next.message_count || prev.last_active !== next.last_active;
 }
 
+/** List-row key for an open sub-orb dialog. Same fields as the 3s session poll. */
+export function suborbDialogStampKey(row) {
+  return stampKey(stampOf(row));
+}
+
+/**
+ * HO-BUG-002: what an already-open sub-orb dialog should do when the session
+ * list stamp moves. Closed dialogs stay closed, so a kanban or cron row cannot
+ * pop a panel from here. A stream the overlay started is left alone.
+ * Returns "catch-up", "same", "streaming", "loading", or "closed".
+ */
+export function suborbDialogCatchUp({
+  open = false,
+  loaded = false,
+  shown = null,
+  row = null,
+  streaming = false,
+} = {}) {
+  if (!open || !row?.id) return "closed";
+  if (!loaded) return "loading";
+  if (streaming) return "streaming";
+  if (!shown) return "catch-up";
+  if (!stampMoved(stampOf(shown), stampOf(row))) return "same";
+  return "catch-up";
+}
+
+/** True while this panel's own turn is on screen. Another device's remote bubble is not one. */
+export function overlayTurnLive(thread) {
+  if (!thread) return false;
+  if (thread.runId || thread.queuedRunId || thread.queued || thread.stopping || thread.watchReply) return true;
+  return (thread.messages || []).some((message) => (
+    message?.role === "bot" && message.live === true && !message.side && !message.remote
+  ));
+}
+
 /**
  * Which task sessions are on the orb, and which ids need a tail fetch.
  * The first list is a baseline: historical rows stay hidden unless pinned or forced.

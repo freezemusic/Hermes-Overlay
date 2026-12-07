@@ -29,6 +29,9 @@ import {
   composerHoldsSuborb,
   reconcileSuborbs,
   releaseSuborbNodes,
+  overlayTurnLive,
+  suborbDialogCatchUp,
+  suborbDialogStampKey,
   suborbIdleDecision,
   suborbRunStampKey,
   suborbSessionRun,
@@ -7642,6 +7645,7 @@ function shellBlocksPreview(shell) {
 }
 
 function deliverSessions(id, payload) {
+  state.sessionListGen = (state.sessionListGen || 0) + 1;
   const thread = threadFor(id);
   const sessions = stampKeptTitles(payload?.sessions || [], thread.keptTitles);
   thread.sessions = sessions;
@@ -9888,7 +9892,7 @@ function noteStopGate(thread, part) {
   }
 }
 
-function mergeCaughtUp(id, opened, { append = false, stopped = false } = {}) {
+function mergeCaughtUp(id, opened, { append = false, stopped = false, adoptRun = true } = {}) {
   const thread = threadFor(id);
   if (!isSuborbId(id) && Array.isArray(opened?.sessions) && opened.sessions.length) {
     thread.listReady = true;
@@ -9896,7 +9900,8 @@ function mergeCaughtUp(id, opened, { append = false, stopped = false } = {}) {
   }
   const sessionId = opened.session_id || "";
   if (sessionId && thread.sessionId && sessionId !== thread.sessionId) return false;
-  noteOpenedRun(id, opened);
+  if (adoptRun === false && isSuborbId(id) && (overlayTurnLive(thread) || state.busy.has(id))) return false;
+  if (adoptRun !== false) noteOpenedRun(id, opened);
   const incoming = presentTranscript(opened.messages);
   const busy = state.busy.has(id);
   if (append && (!busy || stopped)) {
@@ -9938,7 +9943,8 @@ function mergeCaughtUp(id, opened, { append = false, stopped = false } = {}) {
   thread.messages = next;
   if (sessionId && !thread.sessionId) thread.sessionId = sessionId;
   thread.loaded = true;
-  if (viewingRun(thread)) {
+  if (adoptRun === false) rememberSuborbDialogStamp(id, opened);
+  if (viewingRun(thread) && adoptRun !== false) {
     thread.queued = false;
     thread.watchReply = false;
     if (!thread.messages.some((message) => message.live)) {
@@ -9965,7 +9971,7 @@ async function catchUpSession(id, requested = {}) {
     const opened = await openHistory(invoke, id, { quiet: true });
     if (token !== state.reconnectToken || state.mode !== "hermes") return false;
     const mode = modeFor();
-    return mergeCaughtUp(id, opened, mode);
+    return mergeCaughtUp(id, opened, { ...mode, adoptRun: requested.adoptRun !== false });
   } catch (err) {
     noteQuietRefreshError(id, err);
     if (modeFor().stopped) noteStopped(id);
@@ -13895,6 +13901,70 @@ async function recheckTimedOutNotices() {
   }
 }
 
+function rememberSuborbDialogStamp(id, opened) {
+  const sub = parseSuborbId(id);
+  if (!sub) return;
+  const thread = threadFor(id);
+  const row = suborbSessionRow(sub.profile, sub.sessionId);
+  const openedCount = opened?.message_count == null ? null : Number(opened.message_count);
+  const rowCount = row?.message_count == null ? null : Number(row.message_count);
+  const haveOpened = Number.isFinite(openedCount);
+  const haveRow = Number.isFinite(rowCount);
+  const count = haveOpened ? openedCount : (haveRow ? rowCount : null);
+  const rowAhead = haveOpened && haveRow && rowCount > openedCount;
+  thread.suborbStamp = {
+    message_count: count,
+    last_active: rowAhead ? (Number(thread.suborbStamp?.last_active) || 0) : (Number(row?.last_active) || 0),
+  };
+}
+
+// HO-BUG-002: the 3s session-list poll already carries message_count / last_active.
+// An open sub-orb dialog reuses catchUpSession when that stamp moves. No new timer.
+function syncOpenSuborbDialogs(profile) {
+  if (!profile || isSuborbId(profile) || state.mode !== "hermes" || !inTauri()) return;
+  const gen = state.sessionListGen || 0;
+  for (const sessionId of suborbOpenSessionIds(profile)) {
+    const id = suborbPanelId(profile, sessionId);
+    const thread = threadFor(id);
+    const row = suborbSessionRow(profile, sessionId);
+    const decision = suborbDialogCatchUp({
+      open: true,
+      loaded: thread.loaded === true,
+      shown: thread.suborbStamp || null,
+      row,
+      streaming: overlayTurnLive(thread) || state.busy.has(id),
+    });
+    if (decision !== "catch-up") continue;
+    if (thread.suborbCatching) continue;
+    const key = suborbDialogStampKey(row);
+    if (thread.suborbCatchFailKey === key && thread.suborbCatchFailGen === gen) continue;
+    const beforeCount = thread.suborbStamp?.message_count;
+    const beforeActive = thread.suborbStamp?.last_active;
+    thread.suborbCatching = true;
+    debugLog("suborb-catch-up", `id=${id} count=${row?.message_count ?? ""}`);
+    void catchUpSession(id, { adoptRun: false }).finally(() => {
+      thread.suborbCatching = false;
+      const nowRow = suborbSessionRow(profile, sessionId);
+      const again = suborbDialogCatchUp({
+        open: suborbOpenSessionIds(profile).includes(sessionId),
+        loaded: thread.loaded === true,
+        shown: thread.suborbStamp || null,
+        row: nowRow,
+        streaming: overlayTurnLive(thread) || state.busy.has(id),
+      });
+      if (again !== "catch-up") return;
+      const advanced = thread.suborbStamp?.message_count !== beforeCount
+        || thread.suborbStamp?.last_active !== beforeActive;
+      if (advanced) {
+        syncOpenSuborbDialogs(profile);
+        return;
+      }
+      thread.suborbCatchFailKey = key;
+      thread.suborbCatchFailGen = gen;
+    });
+  }
+}
+
 function noteSuborbList(profile, sessions, mainId = "", goneIds = []) {
   if (!profile || isSuborbId(profile) || !state.suborbModels) return;
   const model = suborbModel(profile);
@@ -13964,6 +14034,7 @@ function noteSuborbList(profile, sessions, mainId = "", goneIds = []) {
   renderSuborbs();
   armSuborbDismiss();
   if (threadFor(profile).listReady) void restoreMissingPins(profile, listed);
+  syncOpenSuborbDialogs(profile);
 }
 
 function armSuborbDismiss() {
@@ -15112,6 +15183,7 @@ async function loadSuborb(id) {
     noteOpenedRun(id, opened);
     notePlans(thread);
     rememberPlan(thread);
+    rememberSuborbDialogStamp(id, opened);
     noteSuborbList(sub.profile, thread.sessions, threadFor(sub.profile).sessionId || "");
     armNoticeClock();
     const model = suborbModel(sub.profile);
