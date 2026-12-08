@@ -1534,9 +1534,62 @@ fn tool_event_result_failed(payload: &Value) -> bool {
         .unwrap_or(false)
 }
 
+fn tool_result_object(payload: &Value) -> Option<Value> {
+    let result = payload.get("result")?;
+    match result.as_str() {
+        Some(text) => serde_json::from_str::<Value>(text).ok(),
+        None => Some(result.clone()),
+    }
+}
+
+fn remember_plan_path(out: &mut Vec<String>, path: &str) {
+    let path = path.trim();
+    if is_hermes_plan_path(path) {
+        collect_plan_refs(&Value::String(path.to_string()), out);
+    }
+}
+
+/// Paths named by a V4A body (`*** Update File:` and the other file headers).
+fn v4a_header_paths(patch: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for raw_line in patch.split(['\n', '\r']) {
+        let line = raw_line.trim();
+        if !line.starts_with("***") {
+            continue;
+        }
+        let lower = line.to_ascii_lowercase();
+        let move_file = lower.contains("move file:");
+        let single = lower.contains("update file:") || lower.contains("add file:") || lower.contains("delete file:");
+        if !move_file && !single {
+            continue;
+        }
+        let Some(at) = lower.rfind("file:") else {
+            continue;
+        };
+        let rest = line[at + "file:".len()..].trim();
+        if rest.is_empty() {
+            continue;
+        }
+        if move_file {
+            if let Some((from, to)) = rest.split_once("->") {
+                for path in [from.trim(), to.trim()] {
+                    if !path.is_empty() {
+                        out.push(path.to_string());
+                    }
+                }
+            }
+        } else {
+            out.push(rest.to_string());
+        }
+    }
+    out
+}
+
 /// `include_patch` is true only for a completion that is not already marked failed.
 /// The write body is carried as soon as the arguments arrive. A failed patch keeps
 /// the path (so the live read can still open the file) and drops the replacement.
+/// A successful V4A patch has no `path` argument: the plan path is in the patch body
+/// or in `files_modified`, and that is enough to reread the open file.
 pub fn tool_plan_carry(name: &str, payload: &Value, include_patch: bool) -> ToolPlanCarry {
     let tool_id = tool_event_id(payload);
     let mut carry = ToolPlanCarry {
@@ -1552,14 +1605,33 @@ pub fn tool_plan_carry(name: &str, payload: &Value, include_patch: bool) -> Tool
     if !args.is_object() {
         return carry;
     }
+    let failed = tool_event_result_failed(payload);
     let path = tool_arg_str(&args, &["path", "file_path"]);
-    if !is_hermes_plan_path(&path) {
-        return carry;
+    if is_hermes_plan_path(&path) {
+        remember_plan_path(&mut carry.plan_refs, &path);
+        carry.plan = plan_file_from_write_args(name, &args);
+        if include_patch && !failed {
+            carry.plan_patch = plan_patch_from_call(&carry.tool_id, name, &args);
+        }
     }
-    collect_plan_refs(&Value::String(path), &mut carry.plan_refs);
-    carry.plan = plan_file_from_write_args(name, &args);
-    if include_patch && !tool_event_result_failed(payload) {
-        carry.plan_patch = plan_patch_from_call(&carry.tool_id, name, &args);
+    if name == "patch" && include_patch && !failed {
+        if let Some(body) = args.get("patch").and_then(Value::as_str) {
+            for found in v4a_header_paths(body) {
+                remember_plan_path(&mut carry.plan_refs, &found);
+            }
+        }
+        if let Some(result) = tool_result_object(payload) {
+            if let Some(one) = result.get("resolved_path").and_then(Value::as_str) {
+                remember_plan_path(&mut carry.plan_refs, one);
+            }
+            if let Some(files) = result.get("files_modified").and_then(Value::as_array) {
+                for file in files {
+                    if let Some(found) = file.as_str() {
+                        remember_plan_path(&mut carry.plan_refs, found);
+                    }
+                }
+            }
+        }
     }
     carry
 }
@@ -6532,6 +6604,29 @@ mod tests {
         let dropped = tool_plan_carry("patch", &soft, true);
         assert!(dropped.plan_patch.is_none());
         assert_eq!(dropped.plan_refs, vec![path.to_string()]);
+
+        let v4a = format!(
+            "*** Begin Patch\n*** Update File: {path}\n@@\n-alpha\n+BETA\n*** End Patch"
+        );
+        let v4a_only = tool_plan_carry("patch", &json!({
+            "tool_id": "v4a",
+            "args": {"patch": v4a},
+            "result": {"success": true, "files_modified": [path]}
+        }), true);
+        assert!(v4a_only.plan_patch.is_none(), "a V4A patch has no old/new pair");
+        assert_eq!(v4a_only.plan_refs, vec![path.to_string()]);
+
+        let other = r"C:\w\src\other.js";
+        let multi = format!(
+            "*** Begin Patch\n*** Update File: {other}\n@@\n-a\n+b\n*** Update File: {path}\n@@\n-alpha\n+BETA\n*** End Patch"
+        );
+        let v4a_multi = tool_plan_carry("patch", &json!({
+            "tool_id": "v4a-multi",
+            "args": {"patch": multi},
+            "result": {"success": true, "files_modified": [other, path]}
+        }), true);
+        assert_eq!(v4a_multi.plan_refs, vec![path.to_string()]);
+        assert!(v4a_multi.plan.is_none() && v4a_multi.plan_patch.is_none());
 
         let huge = "h".repeat(PLAN_FILE_MAX_BYTES + 40);
         let clipped = tool_plan_carry("write_file", &json!({"args": {"path": path, "content": huge}}), true);
