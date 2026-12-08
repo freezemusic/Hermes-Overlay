@@ -930,28 +930,63 @@ impl HermesClient {
     /// A run this process still has open is read from `session.events.since`
     /// (`open_requests`). `last_seen` is past any live seq so the event ring is not copied.
     /// Unknown or finished runs are `completed` with no cards.
-    pub async fn fetch_run(&self, _profile: &str, run_id: &str) -> Result<Value, HermesError> {
+    /// An open run with no pending card asks `session.active_list` (`live_session_run`).
+    /// No user turn there is `completed`, so a stuck busy flag can clear (HO-BUG-001).
+    /// A failed lookup stays `running`. Pending cards stay `waiting_for_approval`.
+    pub async fn fetch_run(&self, profile: &str, run_id: &str) -> Result<Value, HermesError> {
         let Some(info) = self.run(run_id) else {
             return Ok(json!({"run_id": run_id, "status": "completed", "pending_controls": []}));
         };
         if info.done {
             return Ok(json!({"run_id": run_id, "status": "completed", "pending_controls": []}));
         }
-        let value = self
+        let profile = if profile.trim().is_empty() {
+            info.profile.as_str()
+        } else {
+            profile
+        };
+        let listed = self
             .call(
                 rpc::SESSION_EVENTS_SINCE,
                 // Past any live seq, and still an exact JSON integer.
                 json!({"session_id": info.live, "last_seen": (1_i64 << 53) - 1}),
             )
-            .await?;
-        let Some(open) = value.get("open_requests").filter(|item| item.is_array()) else {
-            return Err(HermesError::Protocol("讀唔到未答嘅卡。".into()));
+            .await;
+        let controls = match listed {
+            Ok(value) => {
+                let Some(open) = value.get("open_requests").filter(|item| item.is_array()) else {
+                    return Err(HermesError::Protocol("讀唔到未答嘅卡。".into()));
+                };
+                turn::pending_controls_from_open_requests(Some(open))
+            }
+            Err(err) => match self.live_session_run(profile, &info.live).await {
+                // The event read failed, but the server has no user turn.
+                // A restarted or idle session must not stay busy.
+                Ok(None) => {
+                    return Ok(json!({
+                        "run_id": run_id,
+                        "status": turn::open_run_status(false, Some(false)),
+                        "pending_controls": [],
+                    }));
+                }
+                _ => return Err(err),
+            },
         };
-        let controls = turn::pending_controls_from_open_requests(Some(open));
-        let status = if controls.is_empty() { "running" } else { "waiting_for_approval" };
+        if !controls.is_empty() {
+            return Ok(json!({
+                "run_id": run_id,
+                "status": turn::open_run_status(true, None),
+                "pending_controls": controls,
+            }));
+        }
+        let server_live = match self.live_session_run(profile, &info.live).await {
+            Ok(Some(_)) => Some(true),
+            Ok(None) => Some(false),
+            Err(_) => None,
+        };
         Ok(json!({
             "run_id": run_id,
-            "status": status,
+            "status": turn::open_run_status(false, server_live),
             "pending_controls": controls,
         }))
     }
@@ -1107,6 +1142,13 @@ mod tests {
         assert_eq!(live_run_in(&rows, "stored-b"), None);
         assert_eq!(live_run_in(&rows, "stored-c"), None);
         assert_eq!(live_run_in(&[], "stored-a"), None);
+        // Background skill curation is not a user turn (HO-BUG-001).
+        let curator = vec![
+            json!({"id": "sid-a", "session_key": "stored-a", "status": "organising"}),
+            json!({"id": "sid-b", "session_key": "stored-b", "status": "curating"}),
+        ];
+        assert_eq!(live_run_in(&curator, "stored-a"), None);
+        assert_eq!(live_run_in(&curator, "stored-b"), None);
     }
 
     #[test]

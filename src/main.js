@@ -10,7 +10,7 @@ import { installLinkGuard } from "./linkguard.js";
 import { attachPayload, attachRefusal, attachSendBlock, base64FromDataUrl, buildContextText, chipText, clipboardImageFiles, dragHasFiles, droppedFiles, makeAttachment, pastedImageName } from "./attach.js";
 import { formatToastClock, orbMotion, reduceActivity, statusAfterWatchdog, TOAST_MS } from "./activity.js";
 import { logQuietRefreshFailure, openHistory, schedulePlanFileCatchUp } from "./history-open.js";
-import { planRefFor, historyPlanRecord, livePlanRecord, latestPlanPath, planView, applyLivePlanCarry, livePlanCarry, plantLivePlan, turnBotForPlan, composeBubble, composeModeLabel, composeModeWire, composeSkipsBusyQueue, effectiveComposeMode, dismissPlan, focusPlan, nextComposeMode, normalizeComposeMode, notePlans, offeredComposeModes, panelComposeModes, planBodyLead, savedSuborbMode, suborbModeWire, planChipText, planDemoMarkdown, planFileCaughtUp, planForPanel, plansIn, rememberPlan } from "./plan.js";
+import { planRefFor, historyPlanRecord, latestPlanPath, planView, applyLivePlanCarry, livePlanCarry, plantLivePlan, turnBotForPlan, beginLivePlanRead, composeBubble, composeModeLabel, composeModeWire, composeSkipsBusyQueue, effectiveComposeMode, dismissPlan, focusPlan, livePlanReadCurrent, nextComposeMode, normalizeComposeMode, notePlans, offeredComposeModes, panelComposeModes, planBodyLead, savedSuborbMode, storeLivePlan, suborbModeWire, syncOpenPlanPatches, planChipText, planDemoMarkdown, planFileCaughtUp, planForPanel, plansIn, rememberPlan } from "./plan.js";
 import {
   SUBORB_FADE_MS,
   emptySuborbModel,
@@ -29,6 +29,9 @@ import {
   composerHoldsSuborb,
   reconcileSuborbs,
   releaseSuborbNodes,
+  overlayTurnLive,
+  suborbDialogCatchUp,
+  suborbDialogStampKey,
   suborbIdleDecision,
   suborbRunStampKey,
   suborbSessionRun,
@@ -5275,13 +5278,15 @@ async function loadLivePlan(id, thread, ref, history) {
     return;
   }
   if (!inTauri() || state.mode !== "hermes") return;
+  const read = beginLivePlanRead(thread, ref.base);
   try {
     const { invoke } = await import("@tauri-apps/api/core");
     const text = await invoke("read_plan_file", { profile: gatewayProfile(id), path });
+    if (!livePlanReadCurrent(thread, read.generation, ref.base, read.seenPatches, read.coveredIds)) return;
     if (typeof text !== "string" || !text.trim()) return;
     const view = planView(thread);
     if (!view || view.focus !== history.key) return;
-    thread.refPlans.set(history.key, livePlanRecord({ ...history, path }, text));
+    storeLivePlan(thread, view.focus, path, text, read.coveredIds);
     paintPlan(id, { force: true });
   } catch (err) {
     debugLog("plan-read-fail", `bot=${id} ${String(err?.message || err).slice(0, 120)}`);
@@ -6517,6 +6522,9 @@ function refreshBotChats() {
     const thread = threadFor(bot.id);
     if (visualQuiet(shell)) {
       paintSessionSelect(bot.id);
+      if (state.busy.has(bot.id) && !thread.stopping && !thread.cancelHold && !thread.watchReply) {
+        void recoverRunControls(bot.id);
+      }
       continue;
     }
     if (thread.stopping) {
@@ -6531,13 +6539,22 @@ function refreshBotChats() {
       void catchUpSession(bot.id);
       continue;
     }
-    if (state.busy.has(bot.id)) continue;
+    if (state.busy.has(bot.id)) {
+      void recoverRunControls(bot.id);
+      continue;
+    }
     if (thread.historyPromise) continue;
     if (!thread.loaded) {
       beginBotHistory(bot.id)?.catch((err) => {
         if (gatewayDown(String(err))) noteGatewayDown();
       });
     }
+  }
+  for (const id of state.busy) {
+    if (!isSuborbId(id)) continue;
+    const sub = threadFor(id);
+    if (sub.stopping || sub.cancelHold || sub.watchReply) continue;
+    void recoverRunControls(id);
   }
 }
 
@@ -7642,6 +7659,7 @@ function shellBlocksPreview(shell) {
 }
 
 function deliverSessions(id, payload) {
+  state.sessionListGen = (state.sessionListGen || 0) + 1;
   const thread = threadFor(id);
   const sessions = stampKeptTitles(payload?.sessions || [], thread.keptTitles);
   thread.sessions = sessions;
@@ -8258,12 +8276,13 @@ async function recoverRunControls(id) {
     if (notice && sealUnmatchedNotices(runMessages(id)) && panelFor(id)) renderChat(id);
     return "gone";
   }
+  const checkedRun = String(thread.runId || "");
   const generation = (thread.recoverGeneration || 0) + 1;
   thread.recoverGeneration = generation;
   try {
     const { invoke } = await import("@tauri-apps/api/core");
     const snapshot = await invoke("load_run_controls", { profile: gatewayProfile(id), runId: thread.runId });
-    if (thread.recoverGeneration !== generation) return "unknown";
+    if (thread.recoverGeneration !== generation || String(thread.runId || "") !== checkedRun) return "unknown";
     const status = String(snapshot?.status || "");
     const dropMissing = status === "started" || status === "running" || status === "waiting_for_approval";
     const messages = runMessages(id);
@@ -8295,6 +8314,19 @@ async function recoverRunControls(id) {
     if (!asking && !approving && decision === "idle") {
       releaseIdleSuborb(id);
       reevalSuborbs();
+      // Main panel: releaseIdleSuborb only clears a sub-orb. A stuck keep_busy
+      // flag stays until this server answer says the session has no user turn.
+      if (!isSuborbId(id) && !thread.stopping && !thread.watchReply && !thread.cancelHold) {
+        noteActivity(id, { type: "completed", text: "" });
+        for (const message of runMessages(id)) {
+          if (message?.live && !message.side) message.live = false;
+        }
+        thread.runId = "";
+        thread.queuedRunId = "";
+        thread.queued = false;
+        clearRunSession(thread);
+        if (state.busy.has(id) || thread.statusState === "busy") setBotStatus(id, "閒置", "idle");
+      }
     }
     if (panelFor(id)) renderChat(id);
     if (approving || asking) pinChat(id);
@@ -8324,7 +8356,12 @@ function noteTool(id, payload) {
     name: payload.name,
     preview: payload.preview,
   }, { detail: !!state.showToolDetail });
-  if (planted && runIsOnScreen(id) && panelFor(id)) paintPlan(id);
+  // HO-FEAT-001: a patch of the file already on screen refreshes that one entry.
+  const follow = messages === thread.messages ? syncOpenPlanPatches(thread, livePlanCarry(payload)) : null;
+  if ((planted || follow) && runIsOnScreen(id) && panelFor(id)) paintPlan(id);
+  if (follow?.reread && runIsOnScreen(id) && panelFor(id)) {
+    void loadLivePlan(id, thread, follow.ref, follow.history);
+  }
   if (!runIsOnScreen(id) || messages !== thread.messages || !run) return;
   const shell = shellFor(id);
   if (shell && (deferShellWork(shell) || presentationBusy())) {
@@ -9888,7 +9925,7 @@ function noteStopGate(thread, part) {
   }
 }
 
-function mergeCaughtUp(id, opened, { append = false, stopped = false } = {}) {
+function mergeCaughtUp(id, opened, { append = false, stopped = false, adoptRun = true } = {}) {
   const thread = threadFor(id);
   if (!isSuborbId(id) && Array.isArray(opened?.sessions) && opened.sessions.length) {
     thread.listReady = true;
@@ -9896,7 +9933,8 @@ function mergeCaughtUp(id, opened, { append = false, stopped = false } = {}) {
   }
   const sessionId = opened.session_id || "";
   if (sessionId && thread.sessionId && sessionId !== thread.sessionId) return false;
-  noteOpenedRun(id, opened);
+  if (adoptRun === false && isSuborbId(id) && (overlayTurnLive(thread) || state.busy.has(id))) return false;
+  if (adoptRun !== false) noteOpenedRun(id, opened);
   const incoming = presentTranscript(opened.messages);
   const busy = state.busy.has(id);
   if (append && (!busy || stopped)) {
@@ -9938,7 +9976,8 @@ function mergeCaughtUp(id, opened, { append = false, stopped = false } = {}) {
   thread.messages = next;
   if (sessionId && !thread.sessionId) thread.sessionId = sessionId;
   thread.loaded = true;
-  if (viewingRun(thread)) {
+  if (adoptRun === false) rememberSuborbDialogStamp(id, opened);
+  if (viewingRun(thread) && adoptRun !== false) {
     thread.queued = false;
     thread.watchReply = false;
     if (!thread.messages.some((message) => message.live)) {
@@ -9965,7 +10004,7 @@ async function catchUpSession(id, requested = {}) {
     const opened = await openHistory(invoke, id, { quiet: true });
     if (token !== state.reconnectToken || state.mode !== "hermes") return false;
     const mode = modeFor();
-    return mergeCaughtUp(id, opened, mode);
+    return mergeCaughtUp(id, opened, { ...mode, adoptRun: requested.adoptRun !== false });
   } catch (err) {
     noteQuietRefreshError(id, err);
     if (modeFor().stopped) noteStopped(id);
@@ -13895,6 +13934,70 @@ async function recheckTimedOutNotices() {
   }
 }
 
+function rememberSuborbDialogStamp(id, opened) {
+  const sub = parseSuborbId(id);
+  if (!sub) return;
+  const thread = threadFor(id);
+  const row = suborbSessionRow(sub.profile, sub.sessionId);
+  const openedCount = opened?.message_count == null ? null : Number(opened.message_count);
+  const rowCount = row?.message_count == null ? null : Number(row.message_count);
+  const haveOpened = Number.isFinite(openedCount);
+  const haveRow = Number.isFinite(rowCount);
+  const count = haveOpened ? openedCount : (haveRow ? rowCount : null);
+  const rowAhead = haveOpened && haveRow && rowCount > openedCount;
+  thread.suborbStamp = {
+    message_count: count,
+    last_active: rowAhead ? (Number(thread.suborbStamp?.last_active) || 0) : (Number(row?.last_active) || 0),
+  };
+}
+
+// HO-BUG-002: the 3s session-list poll already carries message_count / last_active.
+// An open sub-orb dialog reuses catchUpSession when that stamp moves. No new timer.
+function syncOpenSuborbDialogs(profile) {
+  if (!profile || isSuborbId(profile) || state.mode !== "hermes" || !inTauri()) return;
+  const gen = state.sessionListGen || 0;
+  for (const sessionId of suborbOpenSessionIds(profile)) {
+    const id = suborbPanelId(profile, sessionId);
+    const thread = threadFor(id);
+    const row = suborbSessionRow(profile, sessionId);
+    const decision = suborbDialogCatchUp({
+      open: true,
+      loaded: thread.loaded === true,
+      shown: thread.suborbStamp || null,
+      row,
+      streaming: overlayTurnLive(thread) || state.busy.has(id),
+    });
+    if (decision !== "catch-up") continue;
+    if (thread.suborbCatching) continue;
+    const key = suborbDialogStampKey(row);
+    if (thread.suborbCatchFailKey === key && thread.suborbCatchFailGen === gen) continue;
+    const beforeCount = thread.suborbStamp?.message_count;
+    const beforeActive = thread.suborbStamp?.last_active;
+    thread.suborbCatching = true;
+    debugLog("suborb-catch-up", `id=${id} count=${row?.message_count ?? ""}`);
+    void catchUpSession(id, { adoptRun: false }).finally(() => {
+      thread.suborbCatching = false;
+      const nowRow = suborbSessionRow(profile, sessionId);
+      const again = suborbDialogCatchUp({
+        open: suborbOpenSessionIds(profile).includes(sessionId),
+        loaded: thread.loaded === true,
+        shown: thread.suborbStamp || null,
+        row: nowRow,
+        streaming: overlayTurnLive(thread) || state.busy.has(id),
+      });
+      if (again !== "catch-up") return;
+      const advanced = thread.suborbStamp?.message_count !== beforeCount
+        || thread.suborbStamp?.last_active !== beforeActive;
+      if (advanced) {
+        syncOpenSuborbDialogs(profile);
+        return;
+      }
+      thread.suborbCatchFailKey = key;
+      thread.suborbCatchFailGen = gen;
+    });
+  }
+}
+
 function noteSuborbList(profile, sessions, mainId = "", goneIds = []) {
   if (!profile || isSuborbId(profile) || !state.suborbModels) return;
   const model = suborbModel(profile);
@@ -13964,6 +14067,7 @@ function noteSuborbList(profile, sessions, mainId = "", goneIds = []) {
   renderSuborbs();
   armSuborbDismiss();
   if (threadFor(profile).listReady) void restoreMissingPins(profile, listed);
+  syncOpenSuborbDialogs(profile);
 }
 
 function armSuborbDismiss() {
@@ -15112,6 +15216,7 @@ async function loadSuborb(id) {
     noteOpenedRun(id, opened);
     notePlans(thread);
     rememberPlan(thread);
+    rememberSuborbDialogStamp(id, opened);
     noteSuborbList(sub.profile, thread.sessions, threadFor(sub.profile).sessionId || "");
     armNoticeClock();
     const model = suborbModel(sub.profile);
