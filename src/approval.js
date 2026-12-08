@@ -92,6 +92,17 @@ export function showApprovalBadge(panelOpen, pending) {
   return !!pending && !panelOpen;
 }
 
+/** Closed-orb aria and blue badge. Approval wins over a clarify wait. */
+export function orbWaitLabel(name, { approvalWait = false, clarifyWait = false, panelOpen = false } = {}) {
+  const label = String(name || "");
+  const badge = showApprovalBadge(panelOpen, approvalWait || clarifyWait);
+  if (!badge) return { badge: false, label };
+  return {
+    badge: true,
+    label: approvalWait ? `${label}，有工具等緊批准` : `${label}，有問題等你答`,
+  };
+}
+
 export function approvalPending(message) {
   return message?.role === "approval" && (message.status === "pending" || message.status === "sending");
 }

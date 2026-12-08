@@ -121,6 +121,7 @@ import {
   approvalPost,
   omitRepeatedBlockedLine,
   plainToolText,
+  orbWaitLabel,
   renderApprovalCard,
   showApprovalBadge,
   statusAfterResponded,
@@ -135,6 +136,7 @@ import {
   CLARIFY_TIMEOUT_S,
   CLARIFY_WAIT_LABEL,
   absorbRecoveredControls,
+  applyClarifySnapshot,
   clarifyComposerRoute,
   clarifyRouteAfterRecover,
   clarifyFailure,
@@ -143,9 +145,12 @@ import {
   clarifyPost,
   clarifyRequestId,
   clarifyTick,
+  clarifyWaitId,
+  clarifyWaitLive,
+  clarifyWaitPredatesSnapshot,
   renderClarifyCard,
 } from "./clarify.js";
-import { CLOSED_SESSION_LINE, GATEWAY_FORK_TITLE, MOVED_SESSION_LINE, SESSION_READ_ONLY_REASON, UNSENT_MARK, bannerOwner, catchUpAfterStop, catchUpMessages, clearRunSession, closedSwitchTarget, continueLiveTurn, continueSideTurn, dedupeShownReply, finishApplies, finishLiveBubble, idleAfterConflict, sideAnchor, isClosedSendText, isPermissionDeniedText, markUnsentDraft, mergePendingSend, mergeSendError, mergeUnsentDraft, noteRunSession, noteRunStarted, orderSessions, pendingSend, promoteQueuedRun, permissionDeniedMessage, previewLine, readOnlyLocked, readOnlyNote, refusedSessionIds, rememberDenied, rememberPendingSend, rememberSendError, rememberUnsent, rememberView, reconcileSideQuestion, resolveSession, keepManualSession, runTranscript, sendErrorDraft, sendErrorKeepsConnected, sendErrorKind, sendErrorSwitch, sessionEnded, sessionMenuKey, sessionReadOnly, sessionReadOnlyIn, sessionSendClosed, BOT_CHAT_UNBOUND_LINE, BOT_CHAT_NOT_LOCAL_LINE, botChatRefusalLine, showSession, stampKeptTitles, stopAfterMiss, streamingRunId, finishWatchedRows, holdWatchedTail, holdsOwnTurnUser, releaseHeldWatch, historyNoticeCopy, historyNoticePending, historyNoticeSealed, historyNoticeId, historyNoticeTimedOut, sealUnrecoverableNotice, dropSettledHistoryNotices, stopCatchUpMode, markStoppedTurn, releaseStoppedTurn, retireStoppedTurn, dropRetiredTurn, keepStoppedRows, historyCountMismatch, noticeTickDelay, unseenMessages, unsentDraft, viewingRun, writeSessionMenu, writableContinuation } from "./sessions.js";
+import { CLOSED_SESSION_LINE, GATEWAY_FORK_TITLE, MOVED_SESSION_LINE, SESSION_READ_ONLY_REASON, UNSENT_MARK, bannerOwner, catchUpAfterStop, catchUpMessages, clearRunSession, closedSwitchTarget, continueLiveTurn, continueSideTurn, dedupeShownReply, finishApplies, finishLiveBubble, idleAfterConflict, sideAnchor, isClosedSendText, isPermissionDeniedText, markUnsentDraft, mergePendingSend, mergeSendError, mergeUnsentDraft, noteRunSession, noteRunStarted, orderSessions, pendingSend, promoteQueuedRun, permissionDeniedMessage, previewLine, readOnlyLocked, readOnlyNote, refusedSessionIds, rememberDenied, rememberPendingSend, rememberSendError, rememberUnsent, rememberView, reconcileSideQuestion, resolveSession, keepManualSession, runTranscript, sendErrorDraft, sendErrorKeepsConnected, sendErrorKind, sendErrorSwitch, sessionEnded, sessionMenuKey, sessionReadOnly, sessionReadOnlyIn, sessionSendClosed, BOT_CHAT_UNBOUND_LINE, BOT_CHAT_NOT_LOCAL_LINE, botChatRefusalLine, showSession, stampKeptTitles, stopAfterMiss, streamingRunId, finishWatchedRows, holdWatchedTail, holdsOwnTurnUser, releaseHeldWatch, historyNoticeCopy, historyNoticePending, historyNoticeSealed, historyNoticeWaiting, historyNoticeId, historyNoticeTimedOut, sealUnrecoverableNotice, dropSettledHistoryNotices, stopCatchUpMode, markStoppedTurn, releaseStoppedTurn, retireStoppedTurn, dropRetiredTurn, keepStoppedRows, historyCountMismatch, noticeTickDelay, unseenMessages, unsentDraft, viewingRun, writeSessionMenu, writableContinuation } from "./sessions.js";
 import { applyBotColor, NOUS } from "./botcolor.js";
 import {
   KANBAN_EMPTY,
@@ -4800,7 +4805,8 @@ function botPaintSig() {
       thread.statusState || "",
       thread.unread ? 1 : 0,
       thread.messages.some(approvalPending) && !open ? 1 : 0,
-      thread.messages.some(historyNoticePending) ? 1 : 0,
+      thread.messages.some(historyNoticeWaiting) ? 1 : 0,
+      (thread.messages.some(clarifyPending) || parkedClarify(thread)) ? 1 : 0,
     ].join(":");
   }).join("|") + `|${state.activeId || ""}|${state.showBotNames ? 1 : 0}`;
 }
@@ -4865,20 +4871,19 @@ function renderBots(tag = "renderBots") {
     const panelOpen = state.openIds.includes(bot.id) || shell.dataset.state === "panel";
     const approvalWait = thread.messages.some(approvalPending)
       || parkedApproval(thread)
-      || thread.messages.some((message) => historyNoticePending(message) && message.tool_name === "approval");
+      || thread.messages.some((message) => historyNoticeWaiting(message) && message.tool_name === "approval");
     const clarifyWait = thread.messages.some(clarifyPending)
       || parkedClarify(thread)
-      || thread.messages.some((message) => historyNoticePending(message) && message.tool_name === "clarify");
-    if (showApprovalBadge(panelOpen, approvalWait || clarifyWait)) classes.push("has-approval");
+      || thread.messages.some((message) => historyNoticeWaiting(message) && message.tool_name === "clarify");
+    const chrome = orbWaitLabel(bot.name, { approvalWait, clarifyWait, panelOpen });
+    if (chrome.badge) classes.push("has-approval");
     if (thread.statusState === "error") classes.push("error");
     if (bot.id === pulseId || keepEnter) classes.push("orb-enter");
     const nextClass = classes.join(" ");
     if (btn.className !== nextClass) btn.className = nextClass;
     applyBotColor(shell, bot.color);
     applyBotColor(btn, bot.color);
-    const orbLabel = classes.includes("has-approval")
-      ? (approvalWait ? `${bot.name}，有工具等緊批准` : `${bot.name}，有問題等你答`)
-      : bot.name;
+    const orbLabel = chrome.label;
     if (btn.getAttribute("aria-label") !== orbLabel) btn.setAttribute("aria-label", orbLabel);
     if (btn.title !== orbLabel) btn.title = orbLabel;
     const glyph = btn.querySelector(".orb-glyph");
@@ -6376,6 +6381,7 @@ function applyOpened(id, opened, { quiet = false } = {}) {
     ),
     sendErrorDraft(state.sendErrors, id, thread.sessionId),
   );
+  settleRememberedClarify(thread);
   thread.sessionExplicit = !!opened.session_explicit;
   thread.sessionAnchor = Number(opened.session_anchor) || 0;
   const locked = readOnlyLocked(state.deniedSessions, id, thread.sessionId, !!opened.read_only);
@@ -6537,6 +6543,8 @@ function refreshBotChats() {
       beginBotHistory(bot.id)?.catch((err) => {
         if (gatewayDown(String(err))) noteGatewayDown();
       });
+    } else if (threadHasClarifyWait(thread)) {
+      void reconcileStaleClarify(bot.id);
     }
   }
 }
@@ -8119,7 +8127,7 @@ function paintApprovalBadge(id) {
     || parkedApproval(thread)
     || thread.messages.some(clarifyPending)
     || parkedClarify(thread)
-    || thread.messages.some(historyNoticePending);
+    || thread.messages.some(historyNoticeWaiting);
   const show = showApprovalBadge(panelIsOpen(id), waiting);
   const btn = document.querySelector(`.bot-btn[data-bot-id="${cssEscape(id)}"]`);
   btn?.classList.toggle("has-approval", show);
@@ -8232,17 +8240,181 @@ function terminalRunStatus(status) {
   return ["completed", "failed", "cancelled", "canceled", "interrupted", "expired"].includes(String(status || ""));
 }
 
-function sealUnmatchedNotices(messages) {
+function sealUnmatchedNotices(messages, options = {}) {
   const hasClarify = (messages || []).some(clarifyPending);
   const hasApproval = (messages || []).some(approvalPending);
   let sealed = false;
   for (const message of messages || []) {
     if (!historyNoticePending(message)) continue;
+    if (message.tool_name === "clarify" && options.skipClarify) continue;
     if (message.tool_name === "clarify" && hasClarify) continue;
+    if (
+      message.tool_name === "clarify"
+      && options.keepNewerClarify
+      && !clarifyWaitPredatesSnapshot(message, options.keepNewerClarify)
+    ) continue;
     if (message.tool_name === "approval" && hasApproval) continue;
     if (sealUnrecoverableNotice(message)) sealed = true;
   }
   return sealed;
+}
+
+function clarifyListsFor(thread, sessionId) {
+  const lists = [];
+  const id = String(sessionId || "");
+  if (!id) return lists;
+  if (String(thread?.sessionId || "") === id && thread.messages) lists.push(thread.messages);
+  const parked = thread?.bySession?.get(id);
+  if (parked && parked !== thread.messages) lists.push(parked);
+  return lists;
+}
+
+function threadHasClarifyWait(thread) {
+  if ((thread?.messages || []).some(clarifyWaitLive)) return true;
+  const parked = thread?.liveSessionId && thread.bySession?.get(thread.liveSessionId);
+  return !!(parked && parked !== thread.messages && parked.some(clarifyWaitLive));
+}
+
+function clarifyIdsOn(thread) {
+  const ids = [];
+  const lists = [thread?.messages];
+  const parked = thread?.liveSessionId && thread.bySession?.get(thread.liveSessionId);
+  if (parked && parked !== thread.messages) lists.push(parked);
+  for (const list of lists) {
+    for (const message of list || []) {
+      if (!clarifyWaitLive(message)) continue;
+      const id = clarifyWaitId(message);
+      if (id) ids.push(id);
+    }
+  }
+  return ids;
+}
+
+function clarifySessionsToCheck(thread) {
+  const out = [];
+  const seen = new Set();
+  const add = (sessionId, list) => {
+    const id = String(sessionId || "");
+    if (!id || seen.has(id) || !(list || []).some(clarifyWaitLive)) return;
+    seen.add(id);
+    out.push(id);
+  };
+  add(thread?.sessionId, thread?.messages);
+  const parked = thread?.liveSessionId && thread.bySession?.get(thread.liveSessionId);
+  add(thread?.liveSessionId, parked);
+  return out;
+}
+
+function forgetClarifyClear(thread, sessionId) {
+  if (thread?.clarifyClear) delete thread.clarifyClear[sessionId];
+}
+
+function rememberClarifyClear(thread, sessionId, memory) {
+  if (!sessionId) return;
+  thread.clarifyClear = thread.clarifyClear || {};
+  const prev = new Set(thread.clarifyClear[sessionId]?.ids || []);
+  for (const id of memory?.ids || []) if (id) prev.add(id);
+  thread.clarifyClear[sessionId] = {
+    absentAt: memory?.absentAt || Date.now(),
+    ids: [...prev],
+  };
+}
+
+function commitClarifySnapshot(thread, sessionId, options) {
+  const lists = clarifyListsFor(thread, sessionId);
+  let memory = {
+    absentAt: options.startedAt || 0,
+    ids: options.requestIdsAtStart || [],
+  };
+  let cleared = false;
+  for (const list of lists.length ? lists : [[]]) {
+    const result = applyClarifySnapshot(list, { ...options, memory });
+    if (!result.memory.absentAt) {
+      forgetClarifyClear(thread, sessionId);
+      return false;
+    }
+    memory = result.memory;
+    if (result.cleared) cleared = true;
+  }
+  rememberClarifyClear(thread, sessionId, memory);
+  return cleared;
+}
+
+function settleRememberedClarify(thread) {
+  if (!thread?.clarifyClear) return false;
+  let cleared = false;
+  const apply = (sessionId, list) => {
+    const memory = thread.clarifyClear?.[sessionId];
+    if (!memory?.absentAt || !list) return;
+    const result = applyClarifySnapshot(list, { openRequests: [], memory });
+    if (result.cleared) cleared = true;
+    if (result.memory?.absentAt) thread.clarifyClear[sessionId] = result.memory;
+  };
+  apply(thread.sessionId, thread.messages);
+  const parked = thread.liveSessionId && thread.bySession?.get(thread.liveSessionId);
+  if (parked && parked !== thread.messages) apply(thread.liveSessionId, parked);
+  return cleared;
+}
+
+const clarifyReconcile = new Set();
+
+async function reconcileStaleClarify(id) {
+  if (state.mode !== "hermes" || !inTauri()) return;
+  if (clarifyReconcile.has(id)) return;
+  const sessions = clarifySessionsToCheck(threadFor(id));
+  if (!sessions.length) return;
+  clarifyReconcile.add(id);
+  try {
+    const { invoke } = await import("@tauri-apps/api/core");
+    for (const sessionId of sessions) {
+      const startedAt = Date.now();
+      const requestIdsAtStart = clarifyIdsOn(threadFor(id));
+      let run = null;
+      try {
+        run = await invoke("check_session_run", { profile: gatewayProfile(id), sessionId });
+      } catch {
+        continue;
+      }
+      const latest = threadFor(id);
+      // No live session: open_requests cannot hold a clarify. Same rule as
+      // Desktop restorePendingClarifyFromSnapshot on an empty snapshot.
+      if (!run?.live) {
+        finishClarifySnapshot(id, latest, sessionId, { openRequests: [], startedAt, requestIdsAtStart });
+        continue;
+      }
+      if (!latest.runId) {
+        forgetClarifyClear(latest, sessionId);
+        continue;
+      }
+      let snapshot = null;
+      try {
+        snapshot = await invoke("load_run_controls", { profile: gatewayProfile(id), runId: latest.runId });
+      } catch {
+        continue;
+      }
+      const status = String(snapshot?.status || "");
+      if (status !== "running" && status !== "started" && status !== "waiting_for_approval") continue;
+      const openRequests = Array.isArray(snapshot?.pending_controls) ? snapshot.pending_controls : [];
+      finishClarifySnapshot(id, threadFor(id), sessionId, { openRequests, startedAt, requestIdsAtStart });
+    }
+  } finally {
+    clarifyReconcile.delete(id);
+  }
+}
+
+function finishClarifySnapshot(id, thread, sessionId, options) {
+  if (!commitClarifySnapshot(thread, sessionId, options)) return false;
+  if (thread.status === CLARIFY_WAIT_LABEL && !threadHasClarifyWait(thread)) {
+    const approving = thread.messages.some(approvalPending) || parkedApproval(thread);
+    if (!approving) {
+      if (state.busy.has(id)) setBotStatus(id, "思考中…", "busy");
+      else setBotStatus(id, "閒置", "idle");
+    }
+  }
+  if (panelFor(id)) renderChat(id);
+  renderBots("clarify-snapshot");
+  paintApprovalBadge(id);
+  return true;
 }
 
 async function recoverRunControls(id) {
@@ -8255,11 +8427,14 @@ async function recoverRunControls(id) {
     || thread.messages.some(clarifyPending);
   if (!waiting) return "idle";
   if (!thread.runId) {
-    if (notice && sealUnmatchedNotices(runMessages(id)) && panelFor(id)) renderChat(id);
+    if (notice && sealUnmatchedNotices(runMessages(id), { skipClarify: true }) && panelFor(id)) renderChat(id);
+    void reconcileStaleClarify(id);
     return "gone";
   }
   const generation = (thread.recoverGeneration || 0) + 1;
   thread.recoverGeneration = generation;
+  const startedAt = Date.now();
+  const requestIdsAtStart = clarifyIdsOn(thread);
   try {
     const { invoke } = await import("@tauri-apps/api/core");
     const snapshot = await invoke("load_run_controls", { profile: gatewayProfile(id), runId: thread.runId });
@@ -8276,6 +8451,12 @@ async function recoverRunControls(id) {
     else if (thread.liveSessionId && thread.bySession?.get(thread.liveSessionId) === messages) {
       thread.bySession.set(thread.liveSessionId, merged);
     }
+    const liveRead = status === "started" || status === "running" || status === "waiting_for_approval";
+    const snap = { openRequests: controls, startedAt, requestIdsAtStart };
+    if (liveRead) {
+      const sessionId = String(thread.liveSessionId || thread.sessionId || "");
+      if (sessionId) finishClarifySnapshot(id, thread, sessionId, snap);
+    }
     const asking = merged.some(clarifyPending) || parkedClarify(thread);
     const approving = merged.some(approvalPending) || parkedApproval(thread);
     if (asking) armClarifyClock();
@@ -8284,7 +8465,11 @@ async function recoverRunControls(id) {
     const unanswered = merged.some((message) => historyNoticePending(message) && (
       (message.tool_name === "clarify" && !asking) || (message.tool_name === "approval" && !approving)
     ));
-    if (unanswered) sealUnmatchedNotices(merged);
+    if (unanswered) {
+      sealUnmatchedNotices(merged, liveRead
+        ? { keepNewerClarify: { startedAt, requestIdsAtStart } }
+        : { skipClarify: true });
+    }
     const gone = unanswered && (controls.length === 0 || terminalRunStatus(status) || (!asking && !approving));
     const decision = suborbIdleDecision({
       runStatus: status,
@@ -8299,6 +8484,7 @@ async function recoverRunControls(id) {
     if (panelFor(id)) renderChat(id);
     if (approving || asking) pinChat(id);
     paintApprovalBadge(id);
+    if (!liveRead) void reconcileStaleClarify(id);
     if (asking || approving) return "card";
     if (decision === "idle") return "idle";
     return gone ? "gone" : "unknown";
