@@ -1253,6 +1253,11 @@ export function historyNoticePending(message) {
   return message?.role === "notice" && (message.tool_name === "clarify" || message.tool_name === "approval");
 }
 
+/** Still holding the orb badge. A sealed notice is history, not a live wait. */
+export function historyNoticeWaiting(message) {
+  return historyNoticePending(message) && !historyNoticeSealed(message);
+}
+
 /** The Hermes countdown on a history notice has elapsed. A sealed notice is not waiting. */
 export function historyNoticeTimedOut(message, nowMs = Date.now()) {
   if (!historyNoticePending(message)) return false;

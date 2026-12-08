@@ -1,4 +1,4 @@
-import { historyNoticeSealed } from "./sessions.js";
+import { historyNoticeId, historyNoticeSealed, historyNoticeWaiting, sealUnrecoverableNotice } from "./sessions.js";
 
 /** Hand answers for Hermes clarify. The overlay never answers a card by itself. */
 
@@ -19,6 +19,120 @@ export const CLARIFY_TIMEOUT_S = 600;
 
 export function clarifyPending(message) {
   return message?.role === "clarify" && (message.status === "pending" || message.status === "sending");
+}
+
+function clarifyIdSet(ids) {
+  if (ids instanceof Set) return ids;
+  return new Set((ids || []).filter(Boolean));
+}
+
+/** A session snapshot still has a question card. `kind` is Overlay, `method` is Desktop. */
+export function snapshotHasClarify(openRequests) {
+  return (openRequests || []).some((entry) => {
+    const method = String(entry?.method || entry?.kind || "");
+    return method === "clarify" || method === "question";
+  });
+}
+
+export function clarifyWaitId(message) {
+  if (message?.role === "clarify") return String(message.promptId || "");
+  if (message?.role === "notice" && message.tool_name === "clarify") return historyNoticeId(message);
+  return "";
+}
+
+/** Milliseconds the local wait was asked. Missing means the Desktop legacy row. */
+export function clarifyWaitStamp(message) {
+  if (!message) return undefined;
+  if (message.role === "clarify") {
+    const asked = Number(message.askedAt);
+    return Number.isFinite(asked) && asked > 0 ? asked : undefined;
+  }
+  if (message.role !== "notice" || message.tool_name !== "clarify") return undefined;
+  let payload = {};
+  try {
+    payload = JSON.parse(String(message.text || ""));
+  } catch {
+    payload = {};
+  }
+  const asked = Number(payload.asked_at);
+  if (asked > 1e12) return asked;
+  if (asked > 0) return asked * 1000;
+  return undefined;
+}
+
+/** Pending/sending card, or a history clarify notice that is not sealed. */
+export function clarifyWaitLive(message) {
+  if (clarifyPending(message)) return true;
+  return !!(historyNoticeWaiting(message) && message.tool_name === "clarify");
+}
+
+/**
+ * Desktop `restorePendingClarifyFromSnapshot`: an empty snapshot clears only
+ * waits that already existed when the request started. A newer card stays.
+ * An in-flight answer (`sending`) stays too.
+ */
+export function clarifyWaitPredatesSnapshot(message, { startedAt = 0, requestIdsAtStart = [] } = {}) {
+  if (!clarifyWaitLive(message)) return false;
+  if (message?.role === "clarify" && message.status === "sending") return false;
+  const ids = clarifyIdSet(requestIdsAtStart);
+  const receivedAt = clarifyWaitStamp(message);
+  const requestId = clarifyWaitId(message);
+  const existedAtStart = Boolean(requestId && ids.has(requestId));
+  const definitelyOlder = receivedAt !== undefined && receivedAt < startedAt;
+  const legacyWithoutTime = receivedAt === undefined && ids.size === 0;
+  return existedAtStart || definitelyOlder || legacyWithoutTime;
+}
+
+/** Seal old clarify notices and close old pending cards. Approval rows stay. */
+export function clearStaleClarifyWaits(messages, options = {}) {
+  const list = messages || [];
+  if (snapshotHasClarify(options.openRequests)) return { cleared: false, clearedIds: [] };
+  const clearedIds = [];
+  let cleared = false;
+  for (const message of list) {
+    if (message?.role === "approval") continue;
+    if (!clarifyWaitPredatesSnapshot(message, options)) continue;
+    const id = clarifyWaitId(message);
+    if (message.role === "notice") {
+      if (!sealUnrecoverableNotice(message)) continue;
+    } else if (message.role === "clarify" && message.status === "pending") {
+      message.status = "stale";
+    } else {
+      continue;
+    }
+    cleared = true;
+    if (id) clearedIds.push(id);
+  }
+  return { cleared, clearedIds };
+}
+
+/**
+ * Apply one snapshot to a message list.
+ * `memory` is the last empty snapshot, so a history reload of the same notice
+ * stays sealed. A snapshot that still has a question forgets that memory.
+ */
+export function applyClarifySnapshot(messages, options = {}) {
+  const memory = options.memory || {};
+  if (snapshotHasClarify(options.openRequests)) {
+    return { cleared: false, clearedIds: [], memory: { absentAt: 0, ids: [] } };
+  }
+  const startedAt = options.startedAt || memory.absentAt || 0;
+  const requestIdsAtStart = options.requestIdsAtStart || memory.ids || [];
+  const result = clearStaleClarifyWaits(messages, {
+    openRequests: [],
+    startedAt,
+    requestIdsAtStart,
+  });
+  const ids = new Set([
+    ...(memory.ids || []),
+    ...(options.requestIdsAtStart || []),
+    ...result.clearedIds,
+  ].filter(Boolean));
+  return {
+    cleared: result.cleared,
+    clearedIds: result.clearedIds,
+    memory: { absentAt: startedAt || memory.absentAt || 0, ids: [...ids] },
+  };
 }
 
 /** Pending work stays across a history reload. A stale card is closed and stays closed. */

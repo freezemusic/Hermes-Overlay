@@ -61,8 +61,25 @@ pub fn split_clarify_prompt_id(prompt_id: &str) -> Option<(String, String)> {
 
 /// `session.active_list` status values that mean a turn is still in this process.
 /// `idle` is not a run. Opening a chat must not cold-`session.resume` one into existence.
+/// Background skill curation is not one of these: Hermes does not report it as a
+/// session turn, so it must not keep the overlay busy (HO-BUG-001).
 pub fn session_run_is_live(status: &str) -> bool {
     matches!(status.trim(), "waiting" | "working" | "streaming" | "starting")
+}
+
+/// Status of a locally open run after pending cards are known.
+/// `server_live`: `Some(true)` this session has a user turn, `Some(false)` the
+/// server has none, `None` the lookup failed. A failed lookup stays `running`
+/// so a blip does not clear a real turn (R-SO-05). Pending clarify or approval
+/// stays `waiting_for_approval` either way (R-AP-01, R-AP-06).
+pub fn open_run_status(has_controls: bool, server_live: Option<bool>) -> &'static str {
+    if has_controls {
+        return "waiting_for_approval";
+    }
+    match server_live {
+        Some(true) | None => "running",
+        Some(false) => "completed",
+    }
 }
 
 fn json_field(value: &Value, key: &str) -> String {
@@ -518,8 +535,19 @@ mod tests {
     fn a_live_open_request_becomes_an_answerable_card_and_a_missing_run_does_not() {
         assert!(session_run_is_live("waiting"));
         assert!(session_run_is_live("working"));
+        assert!(session_run_is_live("streaming"));
+        assert!(session_run_is_live("starting"));
         assert!(!session_run_is_live("idle"));
         assert!(!session_run_is_live(""));
+        assert!(!session_run_is_live("curating"));
+        assert!(!session_run_is_live("organising"));
+        assert!(!session_run_is_live("organizing"));
+        assert_eq!(open_run_status(true, Some(false)), "waiting_for_approval");
+        assert_eq!(open_run_status(true, Some(true)), "waiting_for_approval");
+        assert_eq!(open_run_status(true, None), "waiting_for_approval");
+        assert_eq!(open_run_status(false, Some(true)), "running");
+        assert_eq!(open_run_status(false, None), "running");
+        assert_eq!(open_run_status(false, Some(false)), "completed");
         let open = json!([
             {
                 "id": "srq-c",
