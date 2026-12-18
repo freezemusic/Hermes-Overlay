@@ -319,6 +319,21 @@ export function suborbStuckAnim({
 }
 
 /**
+ * HO-BUG-004. A centre may be used as a glide start or a tether end only after
+ * the shell has been placed on a real spot. Until then the disc is still the
+ * CSS default (`--ax`/`--ay` 22px) and must not be shown or tethered. A placed
+ * centre that fails the (0, 0) / edge / (8, 8) guards is not usable either.
+ * A real slot at (22, 22) stays usable, because `placed` is what distinguishes
+ * it from the unset default.
+ */
+export function suborbAnchoredCentre(centre, { placed = false, radius = 9.9, vw = 0, vh = 0, size = null } = {}) {
+  if (placed !== true) return null;
+  const disc = size == null ? radius * 2 : size;
+  if (suborbCentreRejected(centre, { radius, vw, vh, size: disc })) return null;
+  return { x: Number(centre.x), y: Number(centre.y) };
+}
+
+/**
  * Fan slot top-left (`homeX`/`homeY`) → disc centre, or null when that centre
  * is the screen corner or any other unplaced spot.
  */

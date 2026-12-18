@@ -241,6 +241,7 @@ import {
   dodgeCoverKey,
   boxCentre,
   separateSuborbDrop,
+  suborbAnchoredCentre,
   suborbCentreRejected,
   suborbPlaceCentre,
   suborbRestCentre,
@@ -11519,6 +11520,8 @@ function collectHits() {
     if (!id) return;
     // Fan draft: a collapsed or tucked sub-orb is not on screen, so it has no hit.
     if (shell.dataset.kind === "suborb" && shell.dataset.state === "orb" && suborbFanHidden(shell)) return;
+    // HO-BUG-004: a disc with no valid position is not on screen either (CSS default 22, 22).
+    if (shell.dataset.kind === "suborb" && shell.dataset.state === "orb" && shell.dataset.placed !== "1") return;
     const z = Number.parseInt(shell.style.zIndex, 10);
     const level = Number.isFinite(z)
       ? z
@@ -11894,6 +11897,7 @@ function orbShellAtPoint(x, y) {
     const visual = shell.dataset.visual || shell.dataset.state;
     if (visual !== "orb" && visual !== "pill") return;
     if (shell.dataset.kind === "suborb" && shell.dataset.state === "orb" && suborbFanHidden(shell)) return;
+    if (shell.dataset.kind === "suborb" && shell.dataset.state === "orb" && shell.dataset.placed !== "1") return;
     // A retracting pill is still the orb under the cursor. Skipping it
     // dropped the open, and the flag then stayed true (R-KB).
     const visible = visibleBox(shell);
@@ -13211,6 +13215,7 @@ function paintOrbNames() {
     }
     if (shell.dataset.state !== "orb") return;
     if (shell.dataset.kind === "suborb" && suborbFanHidden(shell)) return;
+    if (shell.dataset.kind === "suborb" && shell.dataset.placed !== "1") return;
     const btn = shell.querySelector(".morph-orb");
     const name = (btn?.dataset.orbName || btn?.getAttribute("aria-label") || "").trim();
     const disc = btn?.getBoundingClientRect();
@@ -14380,26 +14385,57 @@ function suborbDiscCentre(shell) {
   return boxCentre(shell?.querySelector(".suborb-disc")?.getBoundingClientRect?.());
 }
 
+/** Glide start. Null until a previous place put the disc on a usable centre. */
+function suborbGlideFrom(shell) {
+  return suborbAnchoredCentre(suborbDiscCentre(shell), {
+    placed: shell?.dataset?.placed === "1",
+    ...suborbParkArgs(),
+  });
+}
+
 function glideSuborb(shell, from) {
   // A live drag or the reset slide already moves the shell. Restarting the
   // 200ms disc glide on every pointermove would leave the fan behind.
   if (state.orbDrag?.active || state.orbResetBusy || parentGlideHold > 0) return;
-  if (!from || shell.dataset.state !== "orb") return;
+  // HO-BUG-004: an unplaced shell's measured centre is the CSS default (22, 22).
+  // Do not fly in from there, and do not leave a tether on that point.
+  if (!from || shell.dataset.state !== "orb" || shell.dataset.placed !== "1") return;
+  if (suborbCentreRejected(from, suborbParkArgs())) return;
   const disc = shell.querySelector(".suborb-disc");
+  const previous = shell._suborbGlide;
+  shell._suborbGlide = null;
+  previous?.cancel?.();
   const to = suborbDiscCentre(shell);
   if (!disc || !to) return;
   const dx = from.x - to.x;
   const dy = from.y - to.y;
   if (Math.hypot(dx, dy) < 0.5) return;
   if (window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches) return;
+  let anim;
   try {
-    disc.animate(
+    anim = disc.animate(
       [{ transform: `translate(${dx}px, ${dy}px)` }, { transform: "translate(0px, 0px)" }],
       { duration: SUBORB_FAN_MS, easing: SUBORB_FAN_EASE, id: "suborb-fan" },
     );
   } catch {
-    /* No WAAPI: it just lands. */
+    return;
   }
+  shell._suborbGlide = anim;
+  // The tether reads the animated disc. Follow it for the whole glide and
+  // once more when it lands, instead of waiting for the next list or resize.
+  const tick = () => {
+    if (shell._suborbGlide !== anim) return;
+    paintSuborbTethers();
+    if (anim.playState === "running") requestAnimationFrame(tick);
+  };
+  requestAnimationFrame(tick);
+  anim.finished.then(() => {
+    if (shell._suborbGlide !== anim) return;
+    shell._suborbGlide = null;
+    paintSuborbTethers();
+  }).catch(() => {
+    if (shell._suborbGlide === anim) shell._suborbGlide = null;
+  });
 }
 
 function suborbParkArgs(size = suborbSizePx(ORB)) {
@@ -14562,7 +14598,7 @@ function renderSuborbs() {
         clearSuborbAnimFlags(shell);
       }
       if (shell.dataset.state !== "panel" && shell.dataset.opening !== "panel" && !shell.classList.contains("is-morphing") && !shell.classList.contains("is-collapsing")) {
-        const from = suborbDiscCentre(shell);
+        const from = suborbGlideFrom(shell);
         if (placeSuborbShell(shell)) glideSuborb(shell, from);
       }
     };
@@ -14599,9 +14635,8 @@ function renderSuborbs() {
         shell.dataset.homeY = String(slot.y);
       }
       setFanState(shell, badgeMode ? "badge" : look);
-      const from = suborbDiscCentre(shell);
-      placeSuborbShell(shell);
-      glideSuborb(shell, from);
+      const from = suborbGlideFrom(shell);
+      if (placeSuborbShell(shell)) glideSuborb(shell, from);
       }
     }
     paintSuborbTabs(bot, view);
@@ -14693,7 +14728,7 @@ function paintSuborbTethers() {
   rail.querySelectorAll(".morph[data-kind='suborb']").forEach((shell) => {
     const id = shell.dataset.botId || "";
     if (!id.startsWith("suborb:") || shell.dataset.state !== "orb") return;
-    if (suborbFanHidden(shell)) return;
+    if (suborbFanHidden(shell) || shell.dataset.placed !== "1") return;
     const sub = parseSuborbId(id);
     if (!sub) return;
     shells.push({ shell, sub });
@@ -14717,7 +14752,14 @@ function paintSuborbTethers() {
   const childR = suborbSizePx(ORB) / 2;
   const parts = [];
   for (const { shell, sub } of shells) {
-    const centre = suborbDiscCentre(shell);
+    const centre = suborbAnchoredCentre(suborbDiscCentre(shell), {
+      placed: shell.dataset.placed === "1",
+      radius: childR,
+      vw: window.innerWidth || 0,
+      vh: window.innerHeight || 0,
+      size: childR * 2,
+    });
+    if (!centre) continue;
     const saved = savedOrbPoint(shell.dataset.botId || "");
     const homed = suborbFanCentre(shell);
     // R-OB-08: no line to a sub-orb that is not visibly resting in place.
@@ -15137,6 +15179,7 @@ function placeSuborbShell(shell) {
     if (shell.dataset.state === "pill" || shell.dataset.visual === "pill") {
       holdSuborbPillClip(shell, suborbPillGeom(shell, clamped));
     }
+    if (clamped) shell.dataset.placed = "1";
     return clamped;
   }
   const vw = window.innerWidth || 1280;
@@ -15210,6 +15253,7 @@ function placeSuborbShell(shell) {
     } else releaseSuborbGlow(shell);
   }
   if (restoredAt) shell.dataset.dragged = "1";
+  shell.dataset.placed = "1";
   if (box) {
     const z = Number(shell.style.zIndex);
     if (!Number.isFinite(z) || z < 6) shell.style.zIndex = "6";

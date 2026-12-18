@@ -4043,6 +4043,12 @@ html[data-pass="1"] .plan-hit-host * {
   box-sizing: border-box;
   position: absolute;
 }
+/* HO-BUG-004: no valid position, do not display. `--ax`/`--ay` fall back to
+   22px, which would otherwise paint a new disc at the rail origin until
+   placeSuborbShell writes a real anchor (`data-placed="1"`). */
+.morph[data-kind="suborb"]:not([data-placed="1"]) .suborb-disc {
+  visibility: hidden;
+}
 .morph[data-kind="suborb"][data-state="orb"]:not(.is-morphing):not(.is-collapsing) .suborb-disc[data-pinned="1"] {
   border-style: solid;
 }
